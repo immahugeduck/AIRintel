@@ -613,7 +613,18 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 #encounter-replay { width: 100%; max-width: 100%; font-size: 1rem; }
 .encounter-intel { margin-block: .75rem; }
 .encounter-intel summary { cursor: pointer; min-height: 44px; padding-block: .75rem; }
-.encounter-intel dd { overflow-wrap: anywhere; }
+/* Use the card's width, including narrow desktop drawers, rather than the viewport. */
+.netted .encounter-intel .netted-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+.encounter-intel .netted-facts > div { min-width: 0; }
+.netted .encounter-intel .netted-facts dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.encounter-intel .fine-print { color: var(--text-muted); line-height: 1.6; }
 
 @media (max-width: 1023px) {
   .app-shell[data-view="history"] .map-region { display: block; height: clamp(320px, 48dvh, 480px); }
