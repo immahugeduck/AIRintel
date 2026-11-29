@@ -1,5 +1,5 @@
 import { encounterReplayWindow, replayIndexAt } from "./domain/replay";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { fetchAircraft } from "./api/aircraft";
 import { fetchNearbyAircraft, fetchNettedAircraft, fetchRecentTrack, fetchRouteSummary, fetchTrackInsights, searchAircraft } from "./api/history";
@@ -17,6 +17,7 @@ import { NettedDrawer } from "./components/NettedDrawer";
 import { NettedPanel, type NettedState } from "./components/NettedPanel";
 import { ReplayPanel } from "./components/ReplayPanel";
 import { SelectedDock } from "./components/SelectedDock";
+import type { MapPath } from "./components/LiveMap";
 import type { AircraftObservation, TrackPoint } from "./domain/aircraft";
 import { NETTED_DEFAULT_HOURS, countRadiusVisits, toNettedDto, type NettedVisit } from "./domain/netted";
 import { buildRadiusRows } from "./domain/radius-list";
@@ -28,6 +29,11 @@ import { loadWatchArea, saveWatchArea, type WatchArea } from "./lib/watch-area";
 import { AccessDeniedError, AuthenticationRequiredError, ProviderNotConfiguredError } from "./providers/contracts";
 
 // Leaflet (and its CSS) is only needed once the map renders; keep it out of the entry chunk.
+/** Selected aircraft's path; pinned comparison paths use the others (kept distinct from the aircraft/trail blues). */
+const SELECTED_PATH_COLOR = "#f2b544";
+const PINNED_PATH_COLORS = ["#e879f9", "#22d3ee", "#a3e635"] as const;
+const MAX_PINNED_PATHS = 3;
+
 const LiveMap = lazy(() => import("./components/LiveMap").then((module) => ({ default: module.LiveMap })));
 
 const NETTED_LAST_OPENED_KEY = "airintel.nettedLog.lastOpenedAt.v1";
@@ -193,6 +199,36 @@ export default function App() {
   const selectedNetted = nettedState.kind === "loading" ? null : nettedState.aircraft.find((item) => item.icao24 === selectedIcao24) ?? null;
   const selectAircraft = (icao24: string) => { setSelectedIcao24(icao24); setSelectedEntry(""); setReplaySnapshot(null); setReplayIndex(0); };
 
+  // Hop between aircraft in the radius list (nearest first) and pin flight paths to compare them on the map.
+  const selectedIndex = radiusRows.findIndex((row) => row.icao24 === selectedIcao24);
+  const hop = (step: 1 | -1) => {
+    if (radiusRows.length === 0) return;
+    const next = selectedIndex === -1 ? (step === 1 ? 0 : radiusRows.length - 1) : (selectedIndex + step + radiusRows.length) % radiusRows.length;
+    selectAircraft(radiusRows[next]!.icao24);
+  };
+  const canHop = radiusRows.length > (selectedIndex === -1 ? 0 : 1);
+  const [pinnedPaths, setPinnedPaths] = useState<string[]>([]);
+  const togglePinned = (icao24: string) => setPinnedPaths((current) => (current.includes(icao24) ? current.filter((item) => item !== icao24) : current.length >= MAX_PINNED_PATHS ? current : [...current, icao24]));
+  const pinnedTracks = useQueries({
+    queries: pinnedPaths.map((icao24) => ({
+      queryKey: ["recent-track", icao24, null, signedIn],
+      queryFn: ({ signal }: { signal: AbortSignal }) => fetchRecentTrack(icao24, signal),
+      enabled: signedIn,
+      refetchInterval: pollMs,
+      refetchIntervalInBackground: false,
+      retry: false,
+    })),
+  });
+  const labelFor = (icao24: string) => {
+    const row = radiusRows.find((item) => item.icao24 === icao24);
+    const logged = nettedState.kind === "loading" ? undefined : nettedState.aircraft.find((item) => item.icao24 === icao24);
+    return row?.callsign ?? logged?.callsign ?? row?.registration ?? logged?.registration ?? icao24.toUpperCase();
+  };
+  const mapPaths: MapPath[] = [
+    ...(selectedIcao24 ? [{ icao24: selectedIcao24, label: labelFor(selectedIcao24), color: SELECTED_PATH_COLOR, points: track.data?.points ?? [], pinned: pinnedPaths.includes(selectedIcao24) }] : []),
+    ...pinnedPaths.flatMap((icao24, index) => (icao24 === selectedIcao24 ? [] : [{ icao24, label: labelFor(icao24), color: PINNED_PATH_COLORS[index % PINNED_PATH_COLORS.length]!, points: pinnedTracks[index]?.data?.points ?? [], pinned: true }])),
+  ];
+
   const feedState = aircraft.error instanceof ProviderNotConfiguredError ? { label: "Feed not configured", tone: "warn" } : aircraft.isError ? { label: "Feed unavailable", tone: "error" } : aircraft.isPending ? { label: "Connecting…", tone: "idle" } : { label: "Live", tone: "ok" };
   const liveError = aircraft.error instanceof ProviderNotConfiguredError ? "No live aircraft provider is configured for this deployment. No aircraft are invented." : aircraft.isError ? aircraft.error.message : null;
   const recordedNote = !signedIn ? null : nearby.error instanceof AccessDeniedError ? "Recorded aircraft need the history access grant; showing live aircraft only." : nearby.isError ? "Recorded aircraft are unavailable; showing live aircraft only." : null;
@@ -229,7 +265,7 @@ export default function App() {
           </div>
           <ErrorBoundary label="The map">
             <Suspense fallback={<div className="map-loading" role="status"><span className="spinner" aria-hidden="true" /> Loading map…</div>}>
-              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} />
+              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
             </Suspense>
           </ErrorBoundary>
         </div>
@@ -346,6 +382,12 @@ export default function App() {
           onClose={() => setSelectedIcao24(null)}
           onShowMap={view === "map" ? undefined : () => go("map")}
           onDetails={() => go("history")}
+          onPrevious={canHop ? () => hop(-1) : undefined}
+          onNext={canHop ? () => hop(1) : undefined}
+          position={selectedIndex === -1 ? null : { index: selectedIndex, total: radiusRows.length }}
+          compared={pinnedPaths.includes(selectedIcao24)}
+          onToggleCompare={() => togglePinned(selectedIcao24)}
+          compareFull={pinnedPaths.length >= MAX_PINNED_PATHS}
         />
       )}
     </div>

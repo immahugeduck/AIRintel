@@ -1,14 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Circle, CircleMarker, Marker, MapContainer, Polyline, TileLayer, Tooltip, ZoomControl, useMap } from "react-leaflet";
+import { Circle, CircleMarker, Marker, MapContainer, Polyline, TileLayer, ZoomControl, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import "./mapbox-settings.css";
 import { divIcon, latLng, type LatLngExpression } from "leaflet";
 import { watchAreaBounds } from "../domain/geometry";
 import { segmentTracksByProvider, type TrackPoint, type AircraftObservation } from "../domain/aircraft";
-import { WATCH_RADIUS_MI, formatAltitudeFt, formatLastSeen, formatSpeedMph, milesToMeters, milesToNm } from "../domain/units";
+import { WATCH_RADIUS_MI, milesToMeters, milesToNm } from "../domain/units";
 
-type Props = { id?: string; settingsOpen?: boolean; onSettingsOpenChange?: (open: boolean) => void; center: LatLngExpression; radiusMi?: number; observations?: AircraftObservation[]; selectedIcao24?: string | null; onSelectAircraft?: (icao24: string) => void; trackPoints?: TrackPoint[]; replayIndex?: number };
+/** A recorded flight path drawn for the selected aircraft or one pinned for comparison. */
+export type MapPath = { icao24: string; label: string; color: string; points: TrackPoint[]; pinned: boolean };
+
+type Props = {
+  id?: string; settingsOpen?: boolean; onSettingsOpenChange?: (open: boolean) => void; center: LatLngExpression; radiusMi?: number;
+  observations?: AircraftObservation[]; selectedIcao24?: string | null; onSelectAircraft?: (icao24: string) => void;
+  /** Replay mode (History tab): the selected track with a scrubbable replay marker. */
+  trackPoints?: TrackPoint[]; replayIndex?: number; showReplay?: boolean;
+  /** Flight paths outside replay mode: the selected aircraft and any pinned for comparison. */
+  paths?: MapPath[]; onUnpinPath?: (icao24: string) => void;
+};
 
 /** Map colors mirror the CSS tokens in styles.css (--sky / --amber / --signal). */
 const MAP_COLORS = { aircraft: "#8cc4f2", selected: "#f2b544", radius: "#39ff8a", ring: "#22d3ee", trail: "#8cc4f2", me: "#7fd6a4" } as const;
@@ -28,6 +38,7 @@ function MapResizer() {
 
 const NO_OBSERVATIONS: AircraftObservation[] = [];
 const NO_TRACK_POINTS: TrackPoint[] = [];
+const NO_PATHS: MapPath[] = [];
 
 function MapCenter({ center, radiusNm }: { center: LatLngExpression; radiusNm: number }) {
   const map = useMap();
@@ -51,14 +62,19 @@ function MapCenter({ center, radiusNm }: { center: LatLngExpression; radiusNm: n
   return null;
 }
 
-function aircraftIcon(trackDeg: number | null | undefined, selected: boolean) {
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+
+/** Plane glyph pointing along its track; `color` overrides the default (selected / pinned path color); `label` adds a small dark call-sign tag under it. */
+function aircraftIcon(trackDeg: number | null | undefined, selected: boolean, color?: string, label?: string | null) {
   const known = trackDeg != null;
+  const fill = color ?? (selected ? MAP_COLORS.selected : MAP_COLORS.aircraft);
+  const size = selected || color ? 30 : 26;
   return divIcon({
     className: "aircraft-direction-marker",
-    // 44px hit area for touch; the glyph itself stays 26px.
+    // 44px hit area for touch; the glyph itself stays 26-30px. The label hangs below without moving the anchor.
     iconSize: [44, 44],
     iconAnchor: [22, 22],
-    html: `<div style="width:44px;height:44px;display:grid;place-items:center;color:${selected ? MAP_COLORS.selected : MAP_COLORS.aircraft};filter:drop-shadow(0 1px 2px rgba(0,0,0,.8));transform:rotate(${known ? trackDeg : 0}deg)"><svg width="${selected ? 30 : 26}" height="${selected ? 30 : 26}" viewBox="0 0 26 26" aria-hidden="true">${known ? '<path d="M12 2 L14 2 L15 10 L24 16 L24 18 L15 15 L15 21 L19 24 L19 25 L13 23 L7 25 L7 24 L11 21 L11 15 L2 18 L2 16 L11 10 Z" fill="currentColor" stroke="#0b1117" stroke-width="1.2"/>' : '<circle cx="13" cy="13" r="8" fill="currentColor" stroke="#0b1117" stroke-width="2"/>'}</svg></div>`,
+    html: `<div style="width:44px;height:44px;display:grid;place-items:center;color:${fill};filter:drop-shadow(0 1px 2px rgba(0,0,0,.8));transform:rotate(${known ? trackDeg : 0}deg)"><svg width="${size}" height="${size}" viewBox="0 0 26 26" aria-hidden="true">${known ? '<path d="M12 2 L14 2 L15 10 L24 16 L24 18 L15 15 L15 21 L19 24 L19 25 L13 23 L7 25 L7 24 L11 21 L11 15 L2 18 L2 16 L11 10 Z" fill="currentColor" stroke="#0b1117" stroke-width="1.2"/>' : '<circle cx="13" cy="13" r="8" fill="currentColor" stroke="#0b1117" stroke-width="2"/>'}</svg></div>${label ? `<span class="aircraft-tag">${escapeHtml(label)}</span>` : ""}`,
   });
 }
 
@@ -105,7 +121,7 @@ const envConfig = (): StoredMapboxConfig | null => {
   return { accessToken, style };
 };
 
-export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radiusMi = WATCH_RADIUS_MI, observations = NO_OBSERVATIONS, selectedIcao24, onSelectAircraft, trackPoints = NO_TRACK_POINTS, replayIndex = 0 }: Props) {
+export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radiusMi = WATCH_RADIUS_MI, observations = NO_OBSERVATIONS, selectedIcao24, onSelectAircraft, trackPoints = NO_TRACK_POINTS, replayIndex = 0, showReplay = false, paths = NO_PATHS, onUnpinPath }: Props) {
   const initialConfig = useMemo(() => loadStoredConfig() ?? envConfig(), []);
   const [mapboxConfig, setMapboxConfig] = useState<StoredMapboxConfig | null>(initialConfig);
   const radiusNm = milesToNm(radiusMi);
@@ -144,9 +160,11 @@ export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radius
     }
     return [...grouped.entries()].map(([key, points]) => ({ key, tracks: segmentTracksByProvider(points) }));
   }, [livePoints]);
-  const providerTracks = segmentTracksByProvider(trackPoints);
+  const providerTracks = showReplay ? segmentTracksByProvider(trackPoints) : [];
+  const pathColor = new Map(paths.map((path) => [path.icao24, path.color]));
+  const drawnPaths = useMemo(() => paths.map((path) => ({ ...path, tracks: segmentTracksByProvider(path.points) })), [paths]);
   const ordered = [...trackPoints].sort((a, b) => Date.parse(a.observedAt) - Date.parse(b.observedAt));
-  const replayPoint = ordered[Math.min(replayIndex, Math.max(0, ordered.length - 1))];
+  const replayPoint = showReplay ? ordered[Math.min(replayIndex, Math.max(0, ordered.length - 1))] : undefined;
   // A token/style saved in this browser overrides the deployed one. If its tiles keep failing
   // (revoked token, deleted style), drop it and fall back to the deployed config so the map isn't blank.
   const tileErrors = useRef(0);
@@ -223,7 +241,7 @@ export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radius
           <MapCenter center={center} radiusNm={radiusNm} />
           {RANGE_RINGS_MI.filter((ring) => ring < radiusMi).map((ring) => <Circle key={`ring:${ring}`} center={center} radius={milesToMeters(ring)} pathOptions={{ color: MAP_COLORS.ring, weight: 1, opacity: 0.35, dashArray: "2 6", fill: false }} interactive={false} />)}
           <Circle center={center} radius={milesToMeters(radiusMi)} pathOptions={{ color: MAP_COLORS.radius, weight: 1.75, opacity: 0.9, fillColor: MAP_COLORS.radius, fillOpacity: 0.04 }} interactive={false} />
-          <CircleMarker center={center} radius={7} pathOptions={{ color: "#0b1117", weight: 2, fillColor: MAP_COLORS.me, fillOpacity: 1 }}><Tooltip direction="bottom">Watch center · {radiusMi} mi radius</Tooltip></CircleMarker>
+          <CircleMarker center={center} radius={7} pathOptions={{ color: "#0b1117", weight: 2, fillColor: MAP_COLORS.me, fillOpacity: 1 }} interactive={false} />
           <ZoomControl position="bottomright" />
           {tileUrl ? (
             <TileLayer
@@ -239,16 +257,22 @@ export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radius
           {showTrails && liveTracks.map(({ key, tracks }) => tracks.map((track) => track.segments
             .filter((segment) => segment.kind === "observed" && segment.points.length > 1)
             .map((segment, index) => <Polyline key={`live:${key}:${index}`} positions={segment.points.map((point) => [point.latitude, point.longitude] as LatLngExpression)} pathOptions={{ color: MAP_COLORS.trail, weight: 2, opacity: 0.55 }} />)))}
+          {drawnPaths.map((path) => path.tracks.map((track) => track.segments.map((segment, index) => (
+            // Recorded path of the selected / pinned aircraft. Gaps are drawn dashed and thin, never as solid track.
+            <Polyline
+              key={`path:${path.icao24}:${track.provider}:${segment.kind}:${index}`}
+              positions={segment.points.map((point) => [point.latitude, point.longitude] as LatLngExpression)}
+              pathOptions={{ color: path.color, weight: segment.kind === "gap" ? 1.5 : path.icao24 === selectedIcao24 ? 4 : 3, dashArray: segment.kind === "gap" ? "4 8" : undefined, opacity: segment.kind === "gap" ? 0.5 : 0.95 }}
+              interactive={false}
+            />
+          ))))}
           {observations.map((point) => <Marker
             key={`live:${point.provider}:${point.icao24}`}
             position={[point.latitude, point.longitude]}
-            icon={aircraftIcon(point.trackDeg, point.icao24 === selectedIcao24)}
+            icon={aircraftIcon(point.trackDeg, point.icao24 === selectedIcao24, pathColor.get(point.icao24), showLabels ? (point.callsign ?? point.registration ?? point.icao24.toUpperCase()) : null)}
             eventHandlers={{ click: () => onSelectAircraft?.(point.icao24) }}
-          ><Tooltip direction="top" permanent={showLabels || point.icao24 === selectedIcao24}>
-            <strong>{point.callsign ?? point.registration ?? point.icao24.toUpperCase()}</strong><br />
-            {formatAltitudeFt(point.altitudeFt, point.onGround)} · {formatSpeedMph(point.groundSpeedKt)}<br />
-            Seen {formatLastSeen(point.observedAt)} · {point.provider}
-          </Tooltip></Marker>)}
+            zIndexOffset={point.icao24 === selectedIcao24 ? 1000 : pathColor.has(point.icao24) ? 500 : 0}
+          />)}
           {providerTracks.map((track, sourceIndex) => track.segments.map((segment, segmentIndex) => (
             <Polyline
               key={`${track.provider}:${segment.kind}:${segmentIndex}`}
@@ -256,8 +280,20 @@ export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radius
               pathOptions={{ color: sourceColors[sourceIndex % sourceColors.length], weight: segment.kind === "gap" ? 2 : 3, dashArray: segment.kind === "gap" ? "5 9" : undefined, opacity: segment.kind === "gap" ? 0.55 : 0.9 }}
             />
           )))}
-          {replayPoint && <Marker position={[replayPoint.latitude, replayPoint.longitude]} icon={aircraftIcon(replayPoint.trackDeg, true)}><Tooltip permanent direction="top">{replayPoint.registration ?? replayPoint.callsign ?? replayPoint.icao24}</Tooltip></Marker>}
+          {replayPoint && <Marker position={[replayPoint.latitude, replayPoint.longitude]} icon={aircraftIcon(replayPoint.trackDeg, true)} interactive={false} />}
         </MapContainer>
+        {paths.length > 0 && (
+          <div className="path-legend" role="group" aria-label="Flight paths on the map">
+            {paths.map((path) => (
+              <span key={path.icao24} className="path-chip" style={{ borderColor: path.color }}>
+                <i style={{ background: path.color }} aria-hidden="true" />
+                <button type="button" className="path-chip-name mono" onClick={() => onSelectAircraft?.(path.icao24)}>{path.label}</button>
+                {path.points.length === 0 && <small>no recorded path</small>}
+                {path.pinned && onUnpinPath && <button type="button" className="path-chip-remove" aria-label={`Remove ${path.label} path`} onClick={() => onUnpinPath(path.icao24)}>✕</button>}
+              </span>
+            ))}
+          </div>
+        )}
         <p className="map-legend" aria-label="Map legend"><span><i className="dot dot-aircraft" />Aircraft</span><span><i className="dot dot-selected" />Selected</span><span><i className="dot dot-me" />Watch center</span></p>
         {!configured && (
           <div className="map-blocker" role="status">
