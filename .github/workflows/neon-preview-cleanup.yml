@@ -1,0 +1,82 @@
+# Neon preview-branch cleanup: deletes the database branches the Vercel-Neon integration creates for preview
+# deployments ("preview/<git branch>") once their pull request is no longer open, so they stop counting toward the
+# Neon plan's branch allowance ($1.50/branch-month beyond 9 child branches on Launch).
+#
+# Runs on every push to main (i.e. every merge), whenever a pull request is closed, and on demand from the Actions tab.
+# It only ever touches branches whose name starts with "preview/" and that are not the default/primary branch; main,
+# manual backups such as "sky-net-phase4-2026-10-15" and the preview branch of any still-open pull request are kept.
+#
+# Required repository secret (Settings -> Secrets and variables -> Actions):
+#   NEON_API_KEY  a Neon API key that can manage the AIRIntel project (Neon Console -> Settings -> API keys)
+# Optional repository variable:
+#   NEON_PROJECT_ID  defaults to the AIRIntel production project
+name: Neon preview cleanup
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: neon-preview-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete preview branches of closed or merged pull requests
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          NEON_PROJECT_ID: ${{ vars.NEON_PROJECT_ID || 'damp-lake-36253388' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NEON_API_KEY:-}" ]; then
+            echo "::notice::Neon preview cleanup skipped: the NEON_API_KEY repository secret is not set."
+            exit 0
+          fi
+          case "$NEON_PROJECT_ID" in ''|*[!a-z0-9-]*) echo "::error::NEON_PROJECT_ID is not a Neon project id"; exit 1;; esac
+          API="https://console.neon.tech/api/v2/projects/$NEON_PROJECT_ID/branches"
+
+          # The API key is read from stdin so it never appears in the process list or logs.
+          neon() {
+            printf 'header = "Authorization: Bearer %s"\n' "$NEON_API_KEY" | curl --silent --show-error --fail \
+              --max-time 30 --config - -H "Accept: application/json" "$@"
+          }
+
+          # Head branches of pull requests that are still open: their previews may still be in use.
+          open_refs="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" --jq '.[].head.ref')"
+
+          neon "$API" | jq -r '.branches[]
+              | select((.name | startswith("preview/")) and .default != true and .primary != true)
+              | [.id, .name] | @tsv' > candidates.tsv
+
+          kept=0; deleted=0; failed=0
+          while IFS=$'\t' read -r id name; do
+            case "$id" in br-*) ;; *) echo "::warning::skipping unexpected branch id for $name"; continue;; esac
+            case "$id" in *[!a-z0-9-]*) echo "::warning::skipping unexpected branch id for $name"; continue;; esac
+            ref="${name#preview/}"
+            if [ -n "$open_refs" ] && printf '%s\n' "$open_refs" | grep -qxF -- "$ref"; then
+              echo "keep    $name (pull request still open)"; kept=$((kept + 1)); continue
+            fi
+            if neon -X DELETE "$API/$id" -o /dev/null; then
+              echo "deleted $name ($id)"; deleted=$((deleted + 1))
+            else
+              echo "::warning::could not delete $name ($id)"; failed=$((failed + 1))
+            fi
+          done < candidates.tsv
+
+          echo "Preview branches: $deleted deleted, $kept kept for open pull requests, $failed failed."
+          {
+            echo "### Neon preview cleanup"
+            echo "- deleted: $deleted"
+            echo "- kept (open pull request): $kept"
+            echo "- failed: $failed"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$failed" -eq 0 ]
