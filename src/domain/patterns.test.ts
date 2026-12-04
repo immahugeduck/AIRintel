@@ -100,6 +100,11 @@ describe("routine explanations (pass 1)", () => {
     expect(routineExplanation({ callsign: "N8274N", registration: "N8274N" })).toBeNull();
   });
 
+  it("prioritizes known operator callsigns over coincidental training registrations", () => {
+    expect(routineExplanation({ callsign: "DAL392", registration: "N722TW" })?.code).toBe("scheduled_operator");
+    expect(routineExplanation({ callsign: "FLE2622", registration: "C-FLBG" })).toMatchObject({ code: "scheduled_operator", label: "Flair Airlines flight number" });
+  });
+
   it("does not let a training label excuse orbits centered on the watch center away from airports (v4)", () => {
     const result = assessPattern(base({ callsign: "LTA661", registration: "N661L", visitCount: 36, visits: [spatialOrbit(1, 20, 60, 1), spatialOrbit(2, 20, 60, 1), spatialOrbit(3, 20, 60, 1)] }));
     expect(result.context).toMatch(/LIFT/);
