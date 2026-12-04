@@ -16,6 +16,8 @@ import { NetControl } from "./components/NetControl";
 import { HealthBaselinePanel } from "./components/HealthBaselinePanel";
 import { NettedDrawer } from "./components/NettedDrawer";
 import { NettedPanel, type NettedState } from "./components/NettedPanel";
+import { ReviewLater, ReviewStar, useReviewChange, useReviewMarks } from "./components/ReviewLater";
+import { reviewTargetKey, type ReviewTarget } from "./domain/review";
 import { ReplayPanel } from "./components/ReplayPanel";
 import { SelectedDock } from "./components/SelectedDock";
 import type { MapPath } from "./components/LiveMap";
@@ -41,12 +43,13 @@ const NETTED_LAST_OPENED_KEY = "airintel.nettedLog.lastOpenedAt.v1";
 const readLastOpened = (): string | null => { try { return window.localStorage.getItem(NETTED_LAST_OPENED_KEY); } catch { return null; } };
 const writeLastOpened = (value: string) => { try { window.localStorage.setItem(NETTED_LAST_OPENED_KEY, value); } catch { /* storage is optional */ } };
 
-export type View = "map" | "aircraft" | "netted" | "history" | "more";
+export type View = "map" | "aircraft" | "netted" | "history" | "review" | "more";
 const NAV: { id: View; label: string; icon: () => ReactNode }[] = [
   { id: "map", label: "Map", icon: MapIcon },
   { id: "aircraft", label: "Aircraft", icon: ListIcon },
   { id: "netted", label: "Netted", icon: NetIcon },
   { id: "history", label: "History", icon: HistoryIcon },
+  { id: "review", label: "Saved", icon: () => <span aria-hidden="true">☆</span> },
   { id: "more", label: "More", icon: MoreIcon },
 ];
 
@@ -54,6 +57,7 @@ const envNumber = (value: string | undefined, fallback: number) => {
   const parsed = value?.trim() ? Number(value) : NaN;
   return Number.isFinite(parsed) ? parsed : fallback;
 };
+const visitKey = (visit: NettedVisit) => visit.id ?? visit.enteredAt;
 const SESSION_WINDOW_MS = 6 * 3_600_000;
 
 export default function App() {
@@ -67,13 +71,31 @@ export default function App() {
   const [selectedIcao24, setSelectedIcao24] = useState<string | null>(null);
   const [replayIndex, setReplayIndex] = useState(0);
   const [selectedEntry, setSelectedEntry] = useState("");
-  const [replaySnapshot, setReplaySnapshot] = useState<{ icao24: string; visit: NettedVisit } | null>(null);
+  const [replaySnapshot, setReplaySnapshot] = useState<{ icao24: string; visit: NettedVisit; account: string | null } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerSince, setDrawerSince] = useState<string | null>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   const { latitude, longitude, radiusMi } = area;
   const radiusNm = milesToNm(radiusMi);
   const signedIn = session.status === "signed-in";
+  const reviewAccount = signedIn ? session.userId : null;
+  const showStars = drawerOpen || view === "aircraft" || view === "netted" || view === "map";
+  const reviewMarks = useReviewMarks(reviewAccount, showStars);
+  const reviewChange = useReviewChange(reviewAccount ?? "");
+  const marked = useMemo(() => new Set(reviewMarks.data?.map(reviewTargetKey)), [reviewMarks.data]);
+  const renderStar = (target: ReviewTarget, label: string) => {
+    const saved = marked.has(reviewTargetKey(target));
+    return <ReviewStar label={label} saved={saved} pending={signedIn && (!reviewMarks.data || reviewChange.isPending)} onToggle={() => {
+      if (!reviewAccount) { if (drawerOpen) closeDrawer(); setAuthPrompt((value) => value + 1); return; }
+      reviewChange.mutate({ target, action: saved ? "remove" : "save" });
+    }} />;
+  };
+  const aircraftStar = (key: string) => renderStar({ kind: "aircraft", key }, `Star aircraft ${key.toUpperCase()} for review`);
+  const encounterStar = (id: string, enteredAt: string) => renderStar({ kind: "encounter", key: id }, `Bookmark encounter from ${new Date(enteredAt).toLocaleString()}`);
+  const reviewNotice = reviewChange.isError && reviewChange.variables?.account === reviewAccount
+    ? <p className="notice notice-error" role="alert">{reviewChange.error.message}</p>
+    : signedIn && reviewMarks.isError && showStars &&
+      <p className="notice notice-error" role="alert">{reviewMarks.error.message} <button type="button" className="button button-ghost" onClick={() => void reviewMarks.refetch()}>Retry</button></p>;
 
   const updateArea = (next: WatchArea) => { setArea(next); saveWatchArea(next); };
   const net = useNet(signedIn, area, updateArea);
@@ -81,10 +103,10 @@ export default function App() {
   const centerMode = area.followMe ? "follow" as const : area.source === "default" ? undefined : "fixed" as const;
   const openDrawer = () => { setDrawerSince(readLastOpened()); setDrawerOpen(true); };
   const closeDrawer = useCallback(() => { setDrawerOpen(false); writeLastOpened(new Date().toISOString()); }, []);
-  const replayEncounter = (icao24: string, enteredAt: string) => {
-    const visit = netted.data?.aircraft.find((item) => item.icao24 === icao24)?.visits.find((item) => item.enteredAt === enteredAt);
-    setReplaySnapshot(visit ? { icao24, visit } : null);
-    setSelectedIcao24(icao24); setSelectedEntry(enteredAt); setReplayIndex(0);
+  const replayEncounter = (icao24: string, enteredAt: string, id?: string) => {
+    const visit = netted.data?.aircraft.find((item) => item.icao24 === icao24)?.visits.find((item) => id ? item.id === id : item.enteredAt === enteredAt);
+    setReplaySnapshot(visit ? { icao24, visit, account: reviewAccount } : null);
+    setSelectedIcao24(icao24); setSelectedEntry(visit ? visitKey(visit) : enteredAt); setReplayIndex(0);
     if (drawerOpen) closeDrawer();
     setView("history"); window.scrollTo({ top: 0 });
   };
@@ -124,11 +146,13 @@ export default function App() {
   const search = useQuery({ queryKey: ["aircraft-search", submittedSearch], queryFn: ({ signal }) => searchAircraft(submittedSearch, signal), enabled: submittedSearch.length >= 2, retry: false });
   const historyEnabled = selectedIcao24 !== null && view === "history";
   const selectedLogAircraft = netted.data?.aircraft.find((item) => item.icao24 === selectedIcao24);
-  const snapshotVisit = replaySnapshot?.icao24 === selectedIcao24 ? replaySnapshot.visit : undefined;
-  const replayVisits = selectedLogAircraft?.visits ?? (snapshotVisit ? [snapshotVisit] : []);
-  const selectedVisit = replayVisits.find((visit) => visit.enteredAt === selectedEntry) ?? (snapshotVisit?.enteredAt === selectedEntry ? snapshotVisit : undefined);
+  const snapshotVisit = replaySnapshot?.icao24 === selectedIcao24 && replaySnapshot.account === reviewAccount ? replaySnapshot.visit : undefined;
+  const logVisits = selectedLogAircraft?.visits ?? [];
+  const replayVisits = snapshotVisit && !logVisits.some((visit) => visitKey(visit) === visitKey(snapshotVisit))
+    ? [snapshotVisit, ...logVisits] : logVisits;
+  const selectedVisit = replayVisits.find((visit) => visitKey(visit) === selectedEntry);
   const track = useQuery({
-    queryKey: ["recent-track", selectedIcao24, selectedVisit?.enteredAt ?? null, signedIn],
+    queryKey: ["recent-track", selectedIcao24, selectedVisit ? visitKey(selectedVisit) : null, signedIn],
     queryFn: ({ signal }) => fetchRecentTrack(selectedIcao24!, signal, selectedVisit ? encounterReplayWindow(selectedVisit) : undefined),
     enabled: selectedIcao24 !== null && signedIn,
     refetchInterval: pollMs,
@@ -268,6 +292,7 @@ export default function App() {
             <Suspense fallback={<div className="map-loading" role="status"><span className="spinner" aria-hidden="true" /> Loading map…</div>}>
               <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
             </Suspense>
+            {view === "map" && !drawerOpen && reviewNotice && <div className="review-map-notice">{reviewNotice}</div>}
           </ErrorBoundary>
         </div>
 
@@ -275,10 +300,10 @@ export default function App() {
           <ErrorBoundary key={view} label="This view">
           {(view === "map" || view === "aircraft") && (
             <div className={view === "map" ? "desktop-only" : undefined}>
-              <AircraftList rows={radiusRows} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} loading={aircraft.isPending || (signedIn && nearby.isPending)} liveError={liveError} recordedNote={recordedNote} />
+              <AircraftList renderStar={aircraftStar} rows={radiusRows} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} loading={aircraft.isPending || (signedIn && nearby.isPending)} liveError={liveError} recordedNote={recordedNote} />
             </div>
           )}
-          {view === "netted" && <NettedPanel onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
+          {view === "netted" && <NettedPanel renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
           {view === "history" && (
             <div className="stack-lg">
               <section className="panel" aria-labelledby="search-heading">
@@ -304,9 +329,9 @@ export default function App() {
                 <>
                   {!signedIn && <p className="notice notice-warn">Sign in to replay saved observations.</p>}
                   <label htmlFor="encounter-replay">Recorded encounter</label>
-                  <select id="encounter-replay" value={selectedVisit?.enteredAt ?? ""} onChange={(event) => { const visit = replayVisits.find((entry) => entry.enteredAt === event.target.value); setReplaySnapshot(visit && selectedIcao24 ? { icao24: selectedIcao24, visit } : null); setSelectedEntry(event.target.value); setReplayIndex(0); }}>
+                  <select id="encounter-replay" value={selectedVisit ? visitKey(selectedVisit) : ""} onChange={(event) => { const visit = replayVisits.find((entry) => visitKey(entry) === event.target.value); setReplaySnapshot(visit && selectedIcao24 ? { icao24: selectedIcao24, visit, account: reviewAccount } : null); setSelectedEntry(event.target.value); setReplayIndex(0); }}>
                     <option value="">All recorded observations · last 24 hours</option>
-                    {replayVisits.map((visit) => <option key={visit.enteredAt} value={visit.enteredAt}>{new Date(visit.enteredAt).toLocaleString()} · {visit.observationCount} inside sightings</option>)}
+                    {replayVisits.map((visit) => <option key={visitKey(visit)} value={visitKey(visit)}>{new Date(visit.enteredAt).toLocaleString()} · {visit.observationCount} inside sightings</option>)}
                   </select>
                   {selectedVisit && <p className="fine-print">Includes up to 10 minutes of recorded approach and departure on either side, within a 24-hour request. Coverage depends on collection and retention. {selectedVisit.centerLatitude == null ? "Historical center unknown." : "Map uses the saved entry center; follow-me may have moved during this encounter."}</p>}
                   {track.isFetching && track.data && <p role="status" className="fine-print">Refreshing recorded observations…</p>}
@@ -349,6 +374,15 @@ export default function App() {
               )}
             </div>
           )}
+          {view === "review" && <ReviewLater key={reviewAccount ?? "signed-out"} account={reviewAccount} change={reviewChange} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpen={(item) => {
+            if (!item.icao24) return;
+            selectAircraft(item.icao24);
+            if (item.visit) {
+              setReplaySnapshot({ icao24: item.icao24, visit: item.visit, account: reviewAccount });
+              setSelectedEntry(visitKey(item.visit));
+            }
+            go("history");
+          }} />}
           {view === "more" && (
             <div className="stack-lg">
               <LocationPanel area={area} onChange={updateArea} follow={follow} />
@@ -368,17 +402,20 @@ export default function App() {
               <p className="fine-print about">Times are shown in your device's time zone; data is stored in UTC. Distances in statute miles, altitude in feet, speed in mph (converted from ground speed in knots). Live data: adsb.lol (ODbL); when it is unreachable, <a href="https://adsb.fi" target="_blank" rel="noreferrer">adsb.fi</a> or airplanes.live (each aircraft shows its source).</p>
             </div>
           )}
+          {view !== "map" && !drawerOpen && reviewNotice}
           </ErrorBoundary>
         </div>
       </main>
 
       <NettedDrawer open={drawerOpen} onClose={closeDrawer} title="Netted log" subtitle={`Entries into your ${radiusMi} mi radius`}>
-        <NettedPanel onReplay={replayEncounter} variant="drawer" state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={(icao24) => { selectAircraft(icao24); }} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={openNetSettings} />
+        {reviewNotice}
+        <NettedPanel renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} variant="drawer" state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={(icao24) => { selectAircraft(icao24); }} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={openNetSettings} />
       </NettedDrawer>
 
-      {selectedIcao24 && view !== "history" && view !== "more" && (
+      {selectedIcao24 && view !== "history" && view !== "more" && view !== "review" && (
         <SelectedDock
           icao24={selectedIcao24}
+          reviewStar={aircraftStar(selectedIcao24)}
           row={selectedRow}
           netted={selectedNetted}
           onClose={() => setSelectedIcao24(null)}

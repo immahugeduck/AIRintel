@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { NettedAircraft } from "../domain/netted";
 import type { RadiusRow } from "../domain/radius-list";
 import { formatAltitudeFt, formatDistanceMi, formatLastSeen, formatSpeedMph } from "../domain/units";
 
 type Props = {
   icao24: string;
+  reviewStar?: ReactNode;
   row: RadiusRow | null;
   netted: NettedAircraft | null;
   onClose: () => void;
@@ -31,7 +32,7 @@ const writeExpanded = (value: boolean) => { try { window.localStorage.setItem(ST
  * Selected-aircraft card, docked above the tab bar on phones. Collapsed (default) it is one line: call sign, altitude,
  * speed, distance and the hop buttons. Expanded it adds identity, last-seen time and the actions.
  */
-export function SelectedDock({ icao24, row, netted, onClose, onShowMap, onDetails, onPrevious, onNext, position, compared = false, onToggleCompare, compareFull = false, initiallyExpanded }: Props) {
+export function SelectedDock({ icao24, row, netted, onClose, onShowMap, onDetails, onPrevious, onNext, position, compared = false, onToggleCompare, compareFull = false, initiallyExpanded, reviewStar }: Props) {
   const [expanded, setExpandedState] = useState(() => initiallyExpanded ?? readExpanded());
   const setExpanded = (value: boolean) => { setExpandedState(value); writeExpanded(value); };
   const callsign = row?.callsign ?? netted?.callsign ?? null;
@@ -58,6 +59,7 @@ export function SelectedDock({ icao24, row, netted, onClose, onShowMap, onDetail
           <span className="dock-line mono">{summary.join(" · ")}</span>
         </button>
         <button type="button" className="icon-button dock-hop" aria-label="Next aircraft" onClick={onNext} disabled={!onNext}>›</button>
+        {reviewStar}
         <button type="button" className="icon-button" aria-label="Clear selection" onClick={onClose}>✕</button>
       </div>
       {expanded && (

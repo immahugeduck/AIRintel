@@ -1,8 +1,10 @@
+import type { ReactNode } from "react";
 import type { RadiusRow } from "../domain/radius-list";
 import { formatAltitudeFt, formatDistanceMi, formatLastSeen, formatSpeedMph } from "../domain/units";
 
 type Props = {
   rows: RadiusRow[];
+  renderStar?: (icao24: string) => ReactNode;
   selectedIcao24: string | null;
   onSelect: (icao24: string) => void;
   radiusMi: number;
@@ -14,7 +16,7 @@ type Props = {
 };
 
 /** Clean "Aircraft in radius" list: callsign, distance (mi), altitude (ft), speed (mph), last seen. Sorted by distance. */
-export function AircraftList({ rows, selectedIcao24, onSelect, radiusMi, loading, liveError, recordedNote, timeZone }: Props) {
+export function AircraftList({ rows, selectedIcao24, onSelect, radiusMi, loading, liveError, recordedNote, timeZone, renderStar }: Props) {
   return (
     <section className="panel aircraft-list" aria-labelledby="radius-heading">
       <header className="panel-header">
@@ -38,7 +40,7 @@ export function AircraftList({ rows, selectedIcao24, onSelect, radiusMi, loading
           {rows.map((row) => {
             const selected = row.icao24 === selectedIcao24;
             return (
-              <li key={row.icao24}>
+              <li key={row.icao24} className={renderStar ? "review-aircraft-row" : undefined}>
                 <button type="button" className={`aircraft-row${selected ? " is-selected" : ""}`} aria-pressed={selected} onClick={() => onSelect(row.icao24)}
                   aria-label={`${row.callsign ?? "Unknown call sign"}, ${formatDistanceMi(row.distanceNm)}, altitude ${formatAltitudeFt(row.altitudeFt, row.onGround)}, speed ${formatSpeedMph(row.groundSpeedKt)}, last seen ${formatLastSeen(row.observedAt, timeZone)}`}>
                   <span className="cell-callsign mono">{row.callsign ?? <span className="unknown">Unknown</span>}</span>
@@ -47,6 +49,7 @@ export function AircraftList({ rows, selectedIcao24, onSelect, radiusMi, loading
                   <span className="cell-speed mono" data-label="Speed">{formatSpeedMph(row.groundSpeedKt)}</span>
                   <span className="cell-seen" data-label="Last seen">{formatLastSeen(row.observedAt, timeZone)}</span>
                 </button>
+                {renderStar?.(row.icao24)}
               </li>
             );
           })}
