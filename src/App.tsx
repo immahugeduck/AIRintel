@@ -13,6 +13,7 @@ import { HistoryIcon, ListIcon, LogIcon, MapIcon, MoreIcon, NetIcon, PinIcon } f
 import { ControlCircles } from "./components/ControlCircles";
 import { LocationPanel } from "./components/LocationPanel";
 import { NetControl } from "./components/NetControl";
+import { HealthBaselinePanel } from "./components/HealthBaselinePanel";
 import { NettedDrawer } from "./components/NettedDrawer";
 import { NettedPanel, type NettedState } from "./components/NettedPanel";
 import { ReplayPanel } from "./components/ReplayPanel";
@@ -352,6 +353,7 @@ export default function App() {
             <div className="stack-lg">
               <LocationPanel area={area} onChange={updateArea} follow={follow} />
               <NetControl state={net.state} area={area} saving={net.saving} saveError={net.saveError} onToggle={(enabled) => void net.setEnabled(enabled)} onSignIn={() => setAuthPrompt((value) => value + 1)} />
+              <HealthBaselinePanel state={net.state} />
               <ControlCircles signedIn={signedIn} onSignIn={() => setAuthPrompt((value) => value + 1)} />
               <section className="panel" aria-labelledby="account-heading">
                 <header className="panel-header"><div><p className="eyebrow">Neon Auth</p><h2 id="account-heading">Account</h2></div></header>
