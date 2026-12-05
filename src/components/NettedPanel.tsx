@@ -1,6 +1,6 @@
 import { encounterIntelligence } from "../domain/encounter-intelligence";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ProfileNotFoundError, fetchAircraftProfile } from "../api/profile";
 import type { NetStatus } from "../domain/net";
 import { registryAvailabilityNotice } from "../domain/profile";
@@ -22,10 +22,12 @@ export type NettedState =
 
 type Props = {
   state: NettedState;
+  renderAircraftStar?: ((icao24: string) => ReactNode) | undefined;
+  renderEncounterStar?: ((id: string, enteredAt: string) => ReactNode) | undefined;
   radiusMi: number;
   selectedIcao24: string | null;
   onSelect: (icao24: string) => void;
-  onReplay?: (icao24: string, enteredAt: string) => void;
+  onReplay?: (icao24: string, enteredAt: string, id?: string) => void;
   onSignIn?: () => void;
   timeZone?: string;
   /** Disable the lazy profile lookup (test harness). */
@@ -85,7 +87,7 @@ export function PatternReasons({ pattern }: { pattern: PatternAssessment }) {
 }
 
 /** Per-visit timeline: every time the aircraft entered the radius, newest first (Observed). */
-export function VisitTimeline({ item, timeZone, newSince, defaultOpen, radiusMi, habits: givenHabits, onReplay }: { onReplay?: ((icao24: string, enteredAt: string) => void) | undefined; item: NettedAircraft; timeZone?: string | undefined; newSince?: string | null | undefined; defaultOpen: boolean; radiusMi?: number | undefined; habits?: AircraftHabits | undefined }) {
+export function VisitTimeline({ item, timeZone, newSince, defaultOpen, radiusMi, habits: givenHabits, onReplay, renderEncounterStar }: { renderEncounterStar?: Props["renderEncounterStar"]; onReplay?: ((icao24: string, enteredAt: string, id?: string) => void) | undefined; item: NettedAircraft; timeZone?: string | undefined; newSince?: string | null | undefined; defaultOpen: boolean; radiusMi?: number | undefined; habits?: AircraftHabits | undefined }) {
   const [open, setOpen] = useState(defaultOpen);
   const [all, setAll] = useState(false);
   const visits: NettedVisit[] = item.visits;
@@ -106,14 +108,15 @@ export function VisitTimeline({ item, timeZone, newSince, defaultOpen, radiusMi,
             {shown.map((visit, index) => {
               const isNew = Boolean(newSince) && Date.parse(visit.enteredAt) > Date.parse(newSince!);
               return (
-                <li key={visit.enteredAt} className="visit-entry">
+                <li key={visit.id ?? visit.enteredAt} className="visit-entry">
                   <span className="visit-dot" aria-hidden="true" />
                   <div className="visit-body">
                     <span className="visit-time mono">{formatLastSeen(visit.enteredAt, timeZone)}{isNew && <span className="new-tag">New</span>}</span>
                     <span className="visit-detail">
                       Entry {item.visitCount - index} · {describeStay(visit)} · closest {visit.closestMi.toFixed(1)} mi
                     </span>
-                    {onReplay && <button type="button" className="button button-ghost" onClick={() => onReplay(item.icao24, visit.enteredAt)}>Replay this encounter</button>}
+                    {onReplay && <button type="button" className="button button-ghost" onClick={() => onReplay(item.icao24, visit.enteredAt, visit.id)}>Replay this encounter</button>}
+                    {visit.id && renderEncounterStar?.(visit.id, visit.enteredAt)}
                     <ClosestPointLine visit={visit} timeZone={timeZone} flags={[...passFlags(visit, typical, radiusMi), ...(isNewPattern(habits.perVisit[index] ?? null, habits) ? ["new-pattern" as const] : [])]} radiusMi={radiusMi} />
                   </div>
                 </li>
@@ -246,7 +249,7 @@ const reasonCopy: Record<Extract<NettedState, { kind: "session" }>["reason"], st
 };
 
 /** Aircraft netted inside the watch radius with a visit counter and a short sourced description. */
-export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings }: Props) {
+export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState<PatternFilter>("all");
   const allAircraft = state.kind === "loading" ? [] : state.aircraft;
@@ -347,8 +350,9 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
                 </dl>
                 {item.pattern && <PatternReasons pattern={item.pattern} />}
                 <EncounterIntel item={item} aircraft={allAircraft} />
+                {renderAircraftStar?.(item.icao24)}
                 <HabitLine habits={habitsByAircraft.get(item.icao24)} laneAircraft={laneAircraft} />
-                <VisitTimeline onReplay={onReplay} item={item} timeZone={timeZone} newSince={newSince} defaultOpen={drawer} radiusMi={radiusMi} habits={habitsByAircraft.get(item.icao24)} />
+                <VisitTimeline renderEncounterStar={renderEncounterStar} onReplay={onReplay} item={item} timeZone={timeZone} newSince={newSince} defaultOpen={drawer} radiusMi={radiusMi} habits={habitsByAircraft.get(item.icao24)} />
                 <button type="button" className="disclosure" aria-expanded={open} aria-controls={`desc-${item.icao24}`} onClick={() => setExpanded(open ? null : item.icao24)}>
                   {open ? "Hide description" : "Aircraft description"}
                 </button>

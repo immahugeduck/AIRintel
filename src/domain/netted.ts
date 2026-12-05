@@ -177,6 +177,7 @@ const utc = z.iso.datetime({ offset: true });
 /** Newest visits returned per aircraft; `visitCount` always reports the total. */
 export const MAX_VISITS_PER_AIRCRAFT = 100;
 export const radiusVisitSchema = z.object({
+  id: z.uuid().optional(),
   enteredAt: utc,
   lastSeenInRadiusAt: utc,
   closestMi: z.number().finite().nonnegative(),

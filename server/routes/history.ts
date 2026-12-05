@@ -1,5 +1,7 @@
+import { readReview, writeReview, deleteReview } from "../review.js";
 import { replayWindowSchema } from "../../src/domain/replay.js";
 import { errorFields, log } from "../logger.js";
+import { bodyLimit } from "hono/body-limit";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { distanceNm } from "../../src/domain/geometry.js";
@@ -30,6 +32,7 @@ async function findAircraft(db: Queryable, icao24: string) {
 type AnalysisPosition = { source_id: string; latitude: number; longitude: number; altitude_ft: number | null; ground_speed_kt: number | null; observed_at: Date };
 
 type LogEncounterRow = {
+  id: string;
   icao24: string; entered_at: Date; last_seen_in_radius_at: Date; closest_approach_nm: number; observation_count: number;
   center_latitude: number | null; center_longitude: number | null;
   closest_at?: Date | null; closest_latitude?: number | null; closest_longitude?: number | null; closest_altitude_ft?: number | null;
@@ -66,6 +69,7 @@ export function historyRoutes(db: Queryable) {
   app.get("/", async (c) => {
     const action = c.req.query("action");
     try {
+      if (action === "review") return await readReview(c, db);
       if (action === "search") return await search(c.req.query("q"));
       if (action === "insights") return await insights(c.req.query("icao24"), clampHours(c.req.query("hours"), 72));
       if (action === "route-summary") return await routeSummary(c.req.query("icao24"), clampHours(c.req.query("hours"), 72));
@@ -331,7 +335,7 @@ export function historyRoutes(db: Queryable) {
     /** Newest MAX_VISITS_PER_AIRCRAFT encounters per aircraft, with the closest-point snapshot when migration 0008 is applied. */
     async function loadLogEncounters(userId: string, icaos: string[]): Promise<LogEncounterRow[]> {
       const run = (extra: string) => db.query<LogEncounterRow>(
-        `select icao24, entered_at, last_seen_in_radius_at, closest_approach_nm, observation_count, center_latitude, center_longitude, radius_nm${extra}
+        `select id, icao24, entered_at, last_seen_in_radius_at, closest_approach_nm, observation_count, center_latitude, center_longitude, radius_nm${extra}
            from (select e.*, row_number() over (partition by e.icao24 order by e.entered_at desc) as rn
                    from airintel_private.encounters e where e.user_id = $1::uuid and e.icao24 = any($2::text[])) ranked
           where rn <= $3
@@ -385,7 +389,7 @@ export function historyRoutes(db: Queryable) {
       const visits = new Map<string, NettedAircraft["visits"]>();
       for (const row of encounters) {
         const list = visits.get(row.icao24) ?? [];
-        list.push({ enteredAt: iso(row.entered_at)!, lastSeenInRadiusAt: iso(row.last_seen_in_radius_at)!, closestMi: nmToMiles(row.closest_approach_nm), observationCount: Math.max(1, row.observation_count), centerLatitude: row.center_latitude ?? null, centerLongitude: row.center_longitude ?? null, closest: closestFromRow(row), enteredAfter: iso(row.last_outside_before_entry_at ?? null), exitedBefore: iso(row.first_outside_after_exit_at ?? null), radiusMi: row.radius_nm ? nmToMiles(row.radius_nm) : null });
+        list.push({ id: row.id, enteredAt: iso(row.entered_at)!, lastSeenInRadiusAt: iso(row.last_seen_in_radius_at)!, closestMi: nmToMiles(row.closest_approach_nm), observationCount: Math.max(1, row.observation_count), centerLatitude: row.center_latitude ?? null, centerLongitude: row.center_longitude ?? null, closest: closestFromRow(row), enteredAfter: iso(row.last_outside_before_entry_at ?? null), exitedBefore: iso(row.first_outside_after_exit_at ?? null), radiusMi: row.radius_nm ? nmToMiles(row.radius_nm) : null });
         visits.set(row.icao24, list);
       }
       const typeCodes = new Map(types.rows.flatMap((row) => (row.type_code ? [[row.icao24, row.type_code] as const] : [])));
@@ -498,6 +502,7 @@ const notMigrated = (error: unknown) => {
 
   /** Remove one control circle (and its sightings) for the signed-in user. */
   app.delete("/", async (c) => {
+    if (c.req.query("action") === "review") return deleteReview(c, db);
     if (c.req.query("action") !== "control-areas") return c.json({ error: "invalid_action" }, 400);
     const slot = Number(c.req.query("slot"));
     if (!Number.isInteger(slot) || slot < 1 || slot > MAX_CONTROL_AREAS) return c.json({ error: "invalid_control_area" }, 400);
@@ -512,7 +517,12 @@ const notMigrated = (error: unknown) => {
   });
 
   /** Save / enable / pause the always-on net for the signed-in user (history grant already enforced upstream). */
-  app.put("/", async (c) => {
+  const reviewBodyLimit = bodyLimit({ maxSize: 16 * 1024 });
+  app.put("/", async (c, next) => {
+    if (c.req.query("action") === "review") await reviewBodyLimit(c, next);
+    else await next();
+  }, async (c) => {
+    if (c.req.query("action") === "review") return writeReview(c, db);
     if (c.req.query("action") === "control-areas") return putControlArea(c);
     if (c.req.query("action") !== "watch-area") return c.json({ error: "invalid_action" }, 400);
     const text = await c.req.text().catch(() => "");

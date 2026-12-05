@@ -27,6 +27,7 @@ export function getAuthClient(): NeonAuthClient | null {
 }
 
 let cached: { token: string; expiresAtMs: number } | null = null;
+let authGeneration = 0;
 
 function jwtExpiryMs(token: string): number {
   try {
@@ -39,6 +40,7 @@ function jwtExpiryMs(token: string): number {
 
 /** Forget the cached token (call after sign-in or sign-out). */
 export function clearAccessToken() {
+  authGeneration++;
   cached = null;
 }
 
@@ -53,6 +55,7 @@ export async function getAccessToken(): Promise<string | null> {
   const auth = getAuthClient();
   if (!auth) return null;
   if (cached && cached.expiresAtMs - Date.now() > 60_000) return cached.token;
+  const generation = authGeneration;
   try {
     // Use the SDK's public typed fetch: its 0.8.2 vanilla declarations omit the
     // inferred `token()` method, but /token is the documented managed JWT route.
@@ -60,13 +63,14 @@ export async function getAccessToken(): Promise<string | null> {
     const { data } = await auth.$fetch<{ token: string }>("/token", { method: "GET" });
     const candidate = data?.token;
     const token = typeof candidate === "string" && candidate.split(".").length === 3 ? candidate : null; // a JWT, not the opaque session id
+    if (generation !== authGeneration) return null;
     cached = token ? { token, expiresAtMs: jwtExpiryMs(token) } : null;
     return token;
   } catch (error) {
     // The supported SDK throws for HTTP failures; only an expired/missing session
     // is equivalent to signed out. Network/server errors must remain observable.
     if (!isAuthApiError(error) || error.status !== 401) throw error;
-    cached = null;
+    if (generation === authGeneration) cached = null;
     return null;
   }
 }

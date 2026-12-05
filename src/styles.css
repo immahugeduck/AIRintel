@@ -226,7 +226,7 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 
 .app-nav {
   position: fixed; z-index: 1200; left: 0; right: 0; bottom: 0;
-  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
   height: calc(var(--nav-h) + var(--safe-bottom));
   padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
   background: rgba(11, 17, 23, 0.94); border-top: 1px solid var(--border);
@@ -666,3 +666,23 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 @media (max-width: 1023px) {
   .app-shell[data-view="history"] .map-region { display: block; height: clamp(320px, 48dvh, 480px); }
 }
+
+/* Review Later */
+.review-star { min-width: 44px; min-height: 44px; padding: 0; flex: none; font-size: 1.35rem; }
+.review-star[aria-pressed="true"] { color: #f2b544; }
+.review-aircraft-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; gap: .35rem; }
+.review-items { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: .75rem; }
+.review-card { border: 1px solid var(--border, #394351); border-radius: .65rem; padding: .85rem; min-width: 0; }
+.review-card h3 { margin: 0; }
+.review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.review-form { display: grid; gap: .65rem; margin-block: .85rem; }
+.review-form label { display: grid; gap: .25rem; min-width: 0; }
+.review-form input, .review-form select, .review-form textarea { width: 100%; min-width: 0; min-height: 44px; }
+.review-form textarea { resize: vertical; }
+.review-form .button, .review-actions .button { min-height: 44px; justify-self: start; }
+@media (min-width: 640px) {
+  .review-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.review-map-notice { position: absolute; z-index: 800; top: .5rem; left: .5rem; right: .5rem; }
+.nav-item > span[aria-hidden="true"] { font-size: 24px; line-height: 24px; }

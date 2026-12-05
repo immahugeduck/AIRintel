@@ -51,7 +51,7 @@ Every `VITE_*` value is baked in at build time: change one → redeploy.
 
 ## 3. Migrations
 
-- [ ] `DATABASE_URL_UNPOOLED=<direct string> npm run db:migrate` (applies `db/migrations/0001-0008` and the repeatable role lockdown). Idempotent; re-run after every new migration. Migrations are **not** run by the Vercel build.
+- [ ] `DATABASE_URL_UNPOOLED=<direct string> npm run db:migrate` (applies all pending migrations, including `0010_review_items.sql`, and the repeatable role lockdown). Idempotent; re-run after every new migration. Migrations are **not** run by the Vercel build. For Review Later, confirm an isolated Neon preview target before running migrations there. Review and approve production rollout separately. To roll back the app, redeploy the prior version and retain the additive review table so saved notes remain available when the feature returns.
 
 ## 4. Vercel project / build settings
 

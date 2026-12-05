@@ -7,6 +7,7 @@ type Result = { ok: true } | { ok: false; message: string };
 type SessionValue = {
   status: SessionStatus;
   email: string | null;
+  userId: string | null;
   signIn: (email: string, password: string) => Promise<Result>;
   signUp: (email: string, password: string, name?: string) => Promise<Result>;
   signOut: () => Promise<Result>;
@@ -20,6 +21,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<SessionStatus>(auth ? "checking" : "unconfigured");
   const [email, setEmail] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!auth) return;
@@ -28,6 +30,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       const current = result.data?.user?.email ?? null;
       setEmail(current);
+      setUserId(result.data?.user?.id ?? null);
       setStatus(current ? "signed-in" : "signed-out");
     }).catch(() => { if (active) setStatus("signed-out"); });
     return () => { active = false; };
@@ -39,6 +42,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const session = await auth.getSession();
     const current = session.data?.user?.email ?? null;
     setEmail(current);
+    setUserId(session.data?.user?.id ?? null);
     setStatus(current ? "signed-in" : "signed-out");
     await queryClient.invalidateQueries();
   }, [auth, queryClient]);
@@ -75,6 +79,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (result.error) return { ok: false, message: result.error.message ?? "Sign-out failed." };
       clearAccessToken();
       setEmail(null);
+      setUserId(null);
       setStatus("signed-out");
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "aircraft" });
       return { ok: true };
@@ -83,7 +88,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
   }, [auth, queryClient]);
 
-  const value = useMemo(() => ({ status, email, signIn, signUp, signOut }), [status, email, signIn, signUp, signOut]);
+  const value = useMemo(() => ({ status, email, userId, signIn, signUp, signOut }), [status, email, userId, signIn, signUp, signOut]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
