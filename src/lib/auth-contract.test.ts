@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const authUrl = "https://auth.example.invalid/neondb/auth";
 const jwt = () => `eyJhbGciOiJFZERTQSJ9.${btoa(JSON.stringify({ sub: "synthetic-user", exp: Math.floor(Date.now() / 1000) + 900 }))}.synthetic-signature`;
 
-async function configuredClient(token: string | null, tokenStatus = token === null ? 401 : 200) {
+async function configuredClient(token: string | null, tokenStatus = token === null ? 401 : 200, sessionJwt: string | null = null) {
   vi.resetModules();
   vi.stubEnv("VITE_NEON_AUTH_URL", authUrl);
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -12,10 +12,15 @@ async function configuredClient(token: string | null, tokenStatus = token === nu
     const body = url.includes("/token")
       ? token ? { token } : { message: "Unauthenticated" }
       : { session: { id: "synthetic-session", token: "opaque-session-not-a-jwt", expiresAt: new Date(Date.now() + 86_400_000).toISOString(), userId: "synthetic-user" }, user: { id: "synthetic-user", email: "fixture@example.invalid", name: "Synthetic", emailVerified: true, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } };
-    return new Response(JSON.stringify(body), { status: url.includes("/token") ? tokenStatus : 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(body), { status: url.includes("/token") ? tokenStatus : 200, headers: { "content-type": "application/json", ...(sessionJwt && !url.includes("/token") ? { "set-auth-jwt": sessionJwt } : {}) } });
   });
   vi.stubGlobal("fetch", fetchMock);
-  return { module: await import("./auth"), fetchMock };
+  const module = await import("./auth");
+  // The SDK's session cache is module state inside node_modules, which vi.resetModules() does not reset: sign out so
+  // every test starts with an empty cache, then forget those setup requests.
+  await module.getAuthClient()!.signOut();
+  fetchMock.mockClear();
+  return { module, fetchMock };
 }
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); });
@@ -32,6 +37,25 @@ describe("Managed Neon auth SDK contract", () => {
     module.clearAccessToken();
     expect(await module.getAccessToken()).toBe(token);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(requests);
+  });
+
+  it("still gets the API JWT right after sign-in, while the SDK's session cache is warm", async () => {
+    // Regression: the SDK answered "/token" from its cached session ({ session, user }), so a freshly signed-in
+    // user got no token and saw "Sign in is required" until the cache expired or the app was reopened.
+    const token = jwt();
+    const { module, fetchMock } = await configuredClient(token);
+    const signedIn = await module.getAuthClient()!.signIn.email({ email: "fixture@example.invalid", password: "synthetic-password-not-real" });
+    expect(signedIn.error).toBeNull();
+    module.clearAccessToken();
+    expect(await module.getAccessToken()).toBe(token);
+    expect(fetchMock.mock.calls.some(([input]) => String(input instanceof Request ? input.url : input).endsWith("/token"))).toBe(true);
+  });
+
+  it("uses the session JWT from the set-auth-jwt header when the SDK provides one", async () => {
+    const token = jwt();
+    const { module, fetchMock } = await configuredClient(null, 500, token);
+    expect(await module.getAccessToken()).toBe(token);
+    expect(fetchMock.mock.calls.some(([input]) => String(input instanceof Request ? input.url : input).endsWith("/token"))).toBe(false);
   });
 
   it("does not forward opaque tokens as JWT bearer credentials", async () => {

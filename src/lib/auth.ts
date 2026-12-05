@@ -44,33 +44,49 @@ export function clearAccessToken() {
   cached = null;
 }
 
+const isJwt = (value: unknown): value is string => typeof value === "string" && value.split(".").length === 3;
+
+/**
+ * The SDK routes any URL containing "/token" through its getSession hooks. While its in-memory session cache is warm
+ * (right after sign-in, or for up to ~15 minutes after any getSession call) a plain `$fetch("/token")` is answered
+ * from that cache with `{ session, user }` and never reaches the network, so `data.token` is missing and a signed-in
+ * user looked signed out. The SDK's own X-Force-Fetch header (stripped before the request is sent) skips that cache.
+ */
+const FORCE_FETCH_HEADER = "X-Force-Fetch";
+
+async function fetchAccessToken(auth: NeonAuthClient): Promise<string | null> {
+  // Documented route first: getSession() puts the session's JWT in data.session.token (from the set-auth-jwt header).
+  const session = await auth.getSession();
+  const sessionToken = session.data?.session?.token;
+  if (isJwt(sessionToken) && jwtExpiryMs(sessionToken) - Date.now() > 60_000) return sessionToken;
+  // Otherwise ask the managed JWT route directly. The SDK's 0.8.2 vanilla declarations omit the inferred `token()`
+  // method, so use its public typed fetch, which keeps Neon's configured credentials and error handling.
+  try {
+    const { data } = await auth.$fetch<{ token: string }>("/token", { method: "GET", headers: { [FORCE_FETCH_HEADER]: "true" } });
+    return isJwt(data?.token) ? data.token : null; // a JWT, never the opaque session id
+  } catch (error) {
+    // Only an expired/missing session is equivalent to signed out. Network/server errors must remain observable.
+    if (isAuthApiError(error) && error.status === 401) return null;
+    throw error;
+  }
+}
+
 /**
  * Returns a short-lived (15 minute) Neon Auth JWT for the signed-in user, or null when signed out.
- * The managed SDK's `token()` endpoint returns the JWT in `data.token`; `getSession()`
- * may contain an opaque session credential instead. The API gateway verifies the JWT against
- * the Neon Auth JWKS, so the browser never holds a database credential. The token is reused until ~1 minute
- * before it expires.
+ * The API gateway verifies the JWT against the Neon Auth JWKS, so the browser never holds a database credential.
+ * The token is reused until ~1 minute before it expires. If sign-in or sign-out happens while a request is in
+ * flight, the stale answer is discarded and the token is fetched again for the new session.
  */
 export async function getAccessToken(): Promise<string | null> {
   const auth = getAuthClient();
   if (!auth) return null;
-  if (cached && cached.expiresAtMs - Date.now() > 60_000) return cached.token;
-  const generation = authGeneration;
-  try {
-    // Use the SDK's public typed fetch: its 0.8.2 vanilla declarations omit the
-    // inferred `token()` method, but /token is the documented managed JWT route.
-    // This retains Neon's configured credentials, headers and response handling.
-    const { data } = await auth.$fetch<{ token: string }>("/token", { method: "GET" });
-    const candidate = data?.token;
-    const token = typeof candidate === "string" && candidate.split(".").length === 3 ? candidate : null; // a JWT, not the opaque session id
-    if (generation !== authGeneration) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (cached && cached.expiresAtMs - Date.now() > 60_000) return cached.token;
+    const generation = authGeneration;
+    const token = await fetchAccessToken(auth);
+    if (generation !== authGeneration) continue;
     cached = token ? { token, expiresAtMs: jwtExpiryMs(token) } : null;
     return token;
-  } catch (error) {
-    // The supported SDK throws for HTTP failures; only an expired/missing session
-    // is equivalent to signed out. Network/server errors must remain observable.
-    if (!isAuthApiError(error) || error.status !== 401) throw error;
-    if (generation === authGeneration) cached = null;
-    return null;
   }
+  return null;
 }
