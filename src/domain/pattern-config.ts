@@ -10,7 +10,7 @@
 export const SCHEDULED_OPERATORS: Readonly<Record<string, string>> = {
   AAL: "American Airlines", ACA: "Air Canada", AFR: "Air France", AMX: "Aeroméxico", ASA: "Alaska Airlines", ASH: "Mesa Airlines",
   AAY: "Allegiant Air", AWI: "Air Wisconsin", BAW: "British Airways", DAL: "Delta Air Lines", DLH: "Lufthansa", EDV: "Endeavor Air",
-  ENY: "Envoy Air", FFT: "Frontier Airlines", GJS: "GoJet Airlines", JBU: "JetBlue", JIA: "PSA Airlines", JZA: "Jazz Aviation",
+  ENY: "Envoy Air", FLE: "Flair Airlines", FFT: "Frontier Airlines", GJS: "GoJet Airlines", JBU: "JetBlue", JIA: "PSA Airlines", JZA: "Jazz Aviation",
   MXY: "Breeze Airways", NKS: "Spirit Airlines", PDT: "Piedmont Airlines", QXE: "Horizon Air", RPA: "Republic Airways",
   SCX: "Sun Country", SKW: "SkyWest Airlines", SWA: "Southwest Airlines", UAL: "United Airlines",
   ABX: "ABX Air (cargo)", ATN: "Air Transport International (cargo)", FDX: "FedEx (cargo)", GTI: "Atlas Air (cargo)", UPS: "UPS (cargo)",
@@ -18,7 +18,7 @@ export const SCHEDULED_OPERATORS: Readonly<Record<string, string>> = {
 
 /** Fractional-ownership and large charter jet operators. */
 export const CHARTER_OPERATORS: Readonly<Record<string, string>> = {
-  EJA: "NetJets", LXJ: "Flexjet", XSR: "Executive AirShare", JTL: "Jet Linx", FLE: "Flair Jets",
+  EJA: "NetJets", LXJ: "Flexjet", XSR: "Executive AirShare", JTL: "Jet Linx",
 };
 
 export type TrainingFleet = {

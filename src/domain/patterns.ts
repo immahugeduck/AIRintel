@@ -29,7 +29,7 @@ export { CHARTER_OPERATORS, KNOWN_AIRPORTS, KNOWN_AIRSTRIPS, KNOWN_HELIPORTS, SC
  *   identity gaps. Aircraft with too few recorded positions get "insufficient" (not enough data) instead of a guess,
  *   and can never reach "priority" on identity facts alone.
  */
-export const PATTERN_ALGORITHM_VERSION = "pattern-flags-v6";
+export const PATTERN_ALGORITHM_VERSION = "pattern-flags-v7";
 
 export type PatternPosition = {
   observedAt: string;
@@ -327,6 +327,11 @@ export function routineExplanation(input: { callsign: string | null; registratio
   const owner = input.registrantName?.trim().toUpperCase() ?? "";
   const match = OPERATOR_CALLSIGN.exec(callsign);
   const designator = match?.[1] ?? null;
+  // Known operator designators outrank registration-pattern coincidences.
+  if (designator) {
+    if (SCHEDULED_OPERATORS[designator]) return { code: "scheduled_operator", label: `${SCHEDULED_OPERATORS[designator]} flight number`, evidence: "Observed" };
+    if (CHARTER_OPERATORS[designator]) return { code: "charter_operator", label: `${CHARTER_OPERATORS[designator]} (fractional/charter jet)`, evidence: "Observed" };
+  }
   for (const fleet of TRAINING_FLEETS) {
     const byCallsign = fleet.callsignDesignator !== undefined && designator === fleet.callsignDesignator;
     const byRegistration = fleet.registration !== undefined && registrations.some((r) => fleet.registration!.test(r));
@@ -334,10 +339,6 @@ export function routineExplanation(input: { callsign: string | null; registratio
     if (byCallsign || byRegistration || byOwner) {
       return { code: "training_fleet", label: fleet.label, evidence: byOwner ? "Observed" : "Supported inference" };
     }
-  }
-  if (designator) {
-    if (SCHEDULED_OPERATORS[designator]) return { code: "scheduled_operator", label: `${SCHEDULED_OPERATORS[designator]} flight number`, evidence: "Observed" };
-    if (CHARTER_OPERATORS[designator]) return { code: "charter_operator", label: `${CHARTER_OPERATORS[designator]} (fractional/charter jet)`, evidence: "Observed" };
   }
   return null;
 }
