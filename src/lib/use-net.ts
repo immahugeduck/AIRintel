@@ -8,7 +8,7 @@ import { defaultWatchArea, type WatchArea } from "./watch-area";
 export type NetControlState =
   | { kind: "signed-out" }
   | { kind: "loading" }
-  | { kind: "unavailable"; reason: "no-access" | "unconfigured" | "not-migrated" | "error"; message: string }
+  | { kind: "unavailable"; reason: "no-access" | "unconfigured" | "not-migrated" | "sign-in" | "error"; message: string }
   | { kind: "ready"; data: WatchAreaResponse };
 
 type AreaLike = { latitude: number; longitude: number; radiusMi: number; followMe?: boolean | undefined };
@@ -18,6 +18,9 @@ const sameArea = (a: AreaLike, b: AreaLike) =>
 export function describeNetError(error: unknown): NetControlState & { kind: "unavailable" } {
   if (error instanceof AccessDeniedError) return { kind: "unavailable", reason: "no-access", message: "Access for this account has been turned off, so the net cannot run while the app is closed." };
   if (error instanceof ProviderNotConfiguredError) return { kind: "unavailable", reason: "unconfigured", message: "Sign-in or the database is not configured for this deployment, so the always-on net is unavailable." };
+  // The server (or the auth service) no longer accepts this browser's sign-in. Say so plainly instead of the generic
+  // "recorded aircraft history" wording, so a user who looks signed in knows to sign in again.
+  if (error instanceof AuthenticationRequiredError) return { kind: "unavailable", reason: "sign-in", message: "Your sign-in could not be confirmed, so this was not saved to your account. Sign out and sign in again, then retry." };
   if (error instanceof NetNotMigratedError) return { kind: "unavailable", reason: "not-migrated", message: error.message };
   return { kind: "unavailable", reason: "error", message: error instanceof Error ? error.message : "The net status could not be loaded." };
 }
@@ -62,6 +65,10 @@ export function shouldClearForeignArea(area: WatchArea, saved: AccountArea | nul
  */
 export function useNet(signedIn: boolean, area: WatchArea, onAdoptArea?: (next: WatchArea) => void) {
   const client = useQueryClient();
+  // A save error describes one failed attempt: it is cleared by the next successful save and whenever the sign-in
+  // state changes, so an old "sign in" message does not stay on screen after the user has signed in.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  useEffect(() => { setSaveError(null); }, [signedIn]);
   const query = useQuery({
     queryKey: ["watch-area"],
     queryFn: ({ signal }) => fetchWatchArea(signal),
@@ -71,9 +78,8 @@ export function useNet(signedIn: boolean, area: WatchArea, onAdoptArea?: (next: 
   });
   const mutation = useMutation({
     mutationFn: saveWatchArea,
-    onSuccess: (data) => { client.setQueryData(["watch-area"], data); void client.invalidateQueries({ queryKey: ["netted-aircraft"] }); },
+    onSuccess: (data) => { setSaveError(null); client.setQueryData(["watch-area"], data); void client.invalidateQueries({ queryKey: ["netted-aircraft"] }); },
   });
-  const [saveError, setSaveError] = useState<string | null>(null);
 
   const saved = query.data?.watchArea ?? null;
   const setEnabled = async (enabled: boolean) => {

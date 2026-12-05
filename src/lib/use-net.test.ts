@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { shouldAdoptServerArea, shouldClearForeignArea, shouldSaveBrowserArea } from "./use-net";
+import { AuthenticationRequiredError } from "../providers/contracts";
+import { describeNetError, shouldAdoptServerArea, shouldClearForeignArea, shouldSaveBrowserArea } from "./use-net";
 import type { WatchArea } from "./watch-area";
 
 const browser = (extra: Partial<WatchArea> = {}): WatchArea => ({ latitude: 40, longitude: -86, radiusMi: 7, source: "saved", updatedAt: "2026-10-17T12:00:00.000Z", ...extra });
@@ -35,5 +36,14 @@ describe("account-backed watch area", () => {
     expect(shouldClearForeignArea(leftover, server(), session)).toBe(false); // the account's area is adopted instead
     expect(shouldClearForeignArea(browser(), null, session)).toBe(false);
     expect(shouldClearForeignArea(browser({ source: "default", updatedAt: null }), null, session)).toBe(false);
+  });
+});
+
+describe("net error wording", () => {
+  it("tells a user whose sign-in was not accepted to sign in again, not that history needs a sign-in", () => {
+    const described = describeNetError(new AuthenticationRequiredError());
+    expect(described.reason).toBe("sign-in");
+    expect(described.message).toMatch(/sign in again/i);
+    expect(described.message).not.toMatch(/history/i);
   });
 });
