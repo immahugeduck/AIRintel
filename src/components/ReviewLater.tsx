@@ -26,6 +26,15 @@ export function useReviewChange(account: string) {
   return { ...mutation, mutate: (change: Change) => mutation.mutate({ ...change, account }) };
 }
 
+/**
+ * Whether the star must be disabled. Only while the saved-marks list is loading or a change is in flight. A failed
+ * marks load must NOT keep it disabled: with retries off and an infinite stale time that left every star dead until
+ * a full page reload (this is what users saw when /api/history?action=review answered 500).
+ */
+export function starIsBusy(signedIn: boolean, marks: { isPending: boolean; isFetching: boolean }, changePending: boolean) {
+  return signedIn && (marks.isPending || marks.isFetching || changePending);
+}
+
 export function ReviewStar({ label, saved, pending, onToggle }: {
   label: string; saved: boolean; pending: boolean; onToggle: () => void;
 }) {

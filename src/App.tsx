@@ -16,7 +16,7 @@ import { NetControl } from "./components/NetControl";
 import { HealthBaselinePanel } from "./components/HealthBaselinePanel";
 import { NettedDrawer } from "./components/NettedDrawer";
 import { NettedPanel, type NettedState } from "./components/NettedPanel";
-import { ReviewLater, ReviewStar, useReviewChange, useReviewMarks } from "./components/ReviewLater";
+import { ReviewLater, ReviewStar, starIsBusy, useReviewChange, useReviewMarks } from "./components/ReviewLater";
 import { reviewTargetKey, type ReviewTarget } from "./domain/review";
 import { ReplayPanel } from "./components/ReplayPanel";
 import { SelectedDock } from "./components/SelectedDock";
@@ -84,10 +84,18 @@ export default function App() {
   const reviewChange = useReviewChange(reviewAccount ?? "");
   const marked = useMemo(() => new Set(reviewMarks.data?.map(reviewTargetKey)), [reviewMarks.data]);
   const renderStar = (target: ReviewTarget, label: string) => {
-    const saved = marked.has(reviewTargetKey(target));
-    return <ReviewStar label={label} saved={saved} pending={signedIn && (!reviewMarks.data || reviewChange.isPending)} onToggle={() => {
+    const key = reviewTargetKey(target);
+    const saved = marked.has(key);
+    return <ReviewStar label={label} saved={saved} pending={starIsBusy(signedIn, reviewMarks, reviewChange.isPending)} onToggle={async () => {
       if (!reviewAccount) { if (drawerOpen) closeDrawer(); setAuthPrompt((value) => value + 1); return; }
-      reviewChange.mutate({ target, action: saved ? "remove" : "save" });
+      // The marks list failed earlier (e.g. the API was briefly down): reload it so we know whether this is a save or a remove.
+      let isSaved = saved;
+      if (reviewMarks.isError) {
+        const reloaded = await reviewMarks.refetch();
+        if (!reloaded.data) return;
+        isSaved = reloaded.data.some((mark) => reviewTargetKey(mark) === key);
+      }
+      reviewChange.mutate({ target, action: isSaved ? "remove" : "save" });
     }} />;
   };
   const aircraftStar = (key: string) => renderStar({ kind: "aircraft", key }, `Star aircraft ${key.toUpperCase()} for review`);

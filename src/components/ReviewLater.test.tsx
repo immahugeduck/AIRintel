@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { reviewFilterSchema, reviewMetadataSchema, reviewTargetKey } from "../domain/review";
-import { ReviewLater, ReviewStar, useReviewChange } from "./ReviewLater";
+import { ReviewLater, ReviewStar, starIsBusy, useReviewChange } from "./ReviewLater";
 
 function SavedView({ account }: { account: string | null }) {
   const change = useReviewChange(account ?? "");
@@ -14,6 +14,15 @@ describe("Review Later controls", () => {
     const props = { label: "Bookmark encounter", pending: false, onToggle: () => {} };
     expect(renderToStaticMarkup(<ReviewStar {...props} saved />)).toContain('aria-label="Bookmark encounter" aria-pressed="true"');
     expect(renderToStaticMarkup(<ReviewStar {...props} saved={false} pending />)).toContain('aria-pressed="false" disabled=""');
+  });
+
+  it("keeps the star clickable after the saved-marks load fails, and disabled only while loading or saving", () => {
+    const idle = { isPending: false, isFetching: false };
+    expect(starIsBusy(true, idle, false)).toBe(false); // loaded, or failed (isError): still clickable
+    expect(starIsBusy(true, { isPending: true, isFetching: true }, false)).toBe(true); // first load
+    expect(starIsBusy(true, { isPending: false, isFetching: true }, false)).toBe(true); // reload
+    expect(starIsBusy(true, idle, true)).toBe(true); // save/remove in flight
+    expect(starIsBusy(false, { isPending: true, isFetching: false }, false)).toBe(false); // guests may tap to sign in
   });
 
   it("prompts guests to sign in and gives members labeled search and filters", () => {
