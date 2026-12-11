@@ -6,7 +6,7 @@ import type { NetStatus } from "../domain/net";
 import { registryAvailabilityNotice } from "../domain/profile";
 import { downloadText, nettedEntriesToCsv, nettedFilename, nettedToCsv, nettedToJson } from "../lib/netted-export";
 import type { NettedAircraft, NettedVisit } from "../domain/netted";
-import { PATTERN_TIER_LABEL, PATTERN_TIER_ORDER, type PatternAssessment } from "../domain/patterns";
+import { PATTERN_TIER_LABEL, type PatternAssessment } from "../domain/patterns";
 import { formatAltitudeFt, formatLastSeen, formatSpeedMph } from "../domain/units";
 import { compassPoint } from "../domain/geometry";
 import { aircraftHabits, commonLanes, describePath, describeWhen, habitsForAll, isNewPattern, DWELL_LABEL, SIGNATURE_BANDS, type AircraftHabits, type Lane } from "../domain/pass-signature";
@@ -43,6 +43,7 @@ type Props = {
 const VISIBLE_VISITS = 5;
 
 type PatternFilter = "all" | "flagged" | "hide-routine";
+type NettedSort = "recent" | "encounters" | "closest";
 const isFlagged = (item: NettedAircraft) => item.pattern?.tier === "priority" || item.pattern?.tier === "review";
 
 /** Review-priority badge. Wording describes recorded behavior only; it never asserts intent or surveillance. */
@@ -252,12 +253,18 @@ const reasonCopy: Record<Extract<NettedState, { kind: "session" }>["reason"], st
 export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState<PatternFilter>("all");
+  const [sort, setSort] = useState<NettedSort>("recent");
   const allAircraft = state.kind === "loading" ? [] : state.aircraft;
   const hasPatterns = allAircraft.some((item) => item.pattern);
   const flaggedCount = allAircraft.filter(isFlagged).length;
-  const aircraft = filter === "all" ? allAircraft
-    : [...allAircraft.filter((item) => (filter === "flagged" ? isFlagged(item) : item.pattern?.tier !== "routine"))]
-      .sort((a, b) => (PATTERN_TIER_ORDER[a.pattern?.tier ?? "low"] - PATTERN_TIER_ORDER[b.pattern?.tier ?? "low"]) || ((b.pattern?.score ?? 0) - (a.pattern?.score ?? 0)));
+  const filteredAircraft = filter === "all" ? allAircraft
+    : allAircraft.filter((item) => (filter === "flagged" ? isFlagged(item) : item.pattern?.tier !== "routine"));
+  const recentFirst = (a: NettedAircraft, b: NettedAircraft) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt);
+  const aircraft = [...filteredAircraft].sort((a, b) => {
+    if (sort === "encounters") return (b.visitCount - a.visitCount) || recentFirst(a, b);
+    if (sort === "closest") return (a.closestApproachMi - b.closestApproachMi) || recentFirst(a, b);
+    return recentFirst(a, b) || (b.visitCount - a.visitCount);
+  });
   const totalVisits = aircraft.reduce((sum, item) => sum + item.visitCount, 0);
   const habitsByAircraft = useMemo(() => habitsForAll(allAircraft, radiusMi, timeZone), [allAircraft, radiusMi, timeZone]);
   const lanes = useMemo(() => commonLanes(habitsByAircraft), [habitsByAircraft]);
@@ -303,6 +310,15 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
 
       {state.kind === "ready" && state.patternStatus && state.patternStatus.state !== "ok" && (
         <p className={`notice ${state.patternStatus.state === "failed" ? "notice-error" : "notice-warn"}`} role="status">{state.patternStatus.detail ?? (state.patternStatus.state === "failed" ? "Pattern flags could not be scored right now." : "Pattern flags are incomplete.")}</p>
+      )}
+
+      {allAircraft.length > 1 && (
+        <div className="pattern-filter" role="group" aria-label="Sort netted aircraft">
+          <span className="hint">Sort by</span>
+          {([["recent", "Recent encounter"], ["encounters", "Most encounters"], ["closest", "Closest distance"]] as const).map(([value, label]) => (
+            <button key={value} type="button" className="chip-toggle" aria-pressed={sort === value} onClick={() => setSort(value)}>{label}</button>
+          ))}
+        </div>
       )}
 
       {hasPatterns && (
