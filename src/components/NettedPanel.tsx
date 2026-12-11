@@ -6,7 +6,7 @@ import type { NetStatus } from "../domain/net";
 import { registryAvailabilityNotice } from "../domain/profile";
 import { downloadText, nettedEntriesToCsv, nettedFilename, nettedToCsv, nettedToJson } from "../lib/netted-export";
 import type { NettedAircraft, NettedVisit } from "../domain/netted";
-import { PATTERN_TIER_LABEL, PATTERN_TIER_ORDER, type PatternAssessment } from "../domain/patterns";
+import { PATTERN_TIER_LABEL, type PatternAssessment } from "../domain/patterns";
 import { formatAltitudeFt, formatLastSeen, formatSpeedMph } from "../domain/units";
 import { compassPoint } from "../domain/geometry";
 import { aircraftHabits, commonLanes, describePath, describeWhen, habitsForAll, isNewPattern, DWELL_LABEL, SIGNATURE_BANDS, type AircraftHabits, type Lane } from "../domain/pass-signature";
