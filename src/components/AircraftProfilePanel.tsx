@@ -1,6 +1,10 @@
 import { registryAvailabilityNotice, type AircraftProfile } from "../domain/profile";
 
-type Props = { profile: AircraftProfile };
+type Props = {
+  profile: AircraftProfile;
+  /** 1-based position of the encounter being replayed in this account's log (oldest = 1), when it can be determined. */
+  selectedEncounterNumber?: number | null | undefined;
+};
 type EvidenceField = AircraftProfile["registryMatch"]["manufacturer"];
 
 function Field({ label, field }: { label: string; field: EvidenceField }) {
@@ -21,7 +25,34 @@ function Field({ label, field }: { label: string; field: EvidenceField }) {
   );
 }
 
-export function AircraftProfilePanel({ profile }: Props) {
+function EncounterSummary({ tally, selectedEncounterNumber }: { tally: AircraftProfile["encounters"]; selectedEncounterNumber: number | null | undefined }) {
+  if (tally == null) return <p className="fine-print">Encounters: Unknown (encounter log unavailable).</p>;
+  const day = (value: string | null) => (value ? new Date(value).toLocaleDateString() : "Unknown");
+  return (
+    <dl className="encounter-summary" aria-label="Encounter count">
+      <div>
+        <dt>Encounters</dt>
+        <dd className="encounter-count">{tally.count.toLocaleString()}</dd>
+      </div>
+      {selectedEncounterNumber != null && (
+        <div>
+          <dt>Replaying</dt>
+          <dd>Encounter #{selectedEncounterNumber.toLocaleString()} of {tally.count.toLocaleString()}</dd>
+        </div>
+      )}
+      {tally.count > 0 && (
+        <>
+          <div><dt>First</dt><dd>{day(tally.firstEncounteredAt)}</dd></div>
+          <div><dt>Latest</dt><dd>{day(tally.lastEncounteredAt)}</dd></div>
+          <div><dt>Closest</dt><dd>{tally.closestApproachMi == null ? "Unknown" : `${tally.closestApproachMi.toFixed(1)} mi`}</dd></div>
+        </>
+      )}
+      <small>Observed radius entries in your saved encounter log, not polling updates.</small>
+    </dl>
+  );
+}
+
+export function AircraftProfilePanel({ profile, selectedEncounterNumber }: Props) {
   const registryNotice = registryAvailabilityNotice(profile.registryMatch);
   return (
     <section className="profile-panel" aria-labelledby="profile-heading">
@@ -32,6 +63,7 @@ export function AircraftProfilePanel({ profile }: Props) {
         </div>
         <span className={`match-badge ${profile.registryMatch.status}`}>{profile.registryMatch.status.replaceAll("_", " ")}</span>
       </div>
+      {profile.encounters !== undefined && <EncounterSummary tally={profile.encounters} selectedEncounterNumber={selectedEncounterNumber} />}
       {profile.observedRegistration && <p className="fine-print">Registration (provider-reported): <span className="mono">{profile.observedRegistration}</span></p>}
       {registryNotice && <p className="notice notice-warn" role="status">{registryNotice}</p>}
       <div className="profile-grid">

@@ -61,6 +61,14 @@ export const sourceStatisticsSchema = z.object({
   checkOrder(statistics.p10GroundSpeedKt, statistics.medianGroundSpeedKt, statistics.p90GroundSpeedKt, "medianGroundSpeedKt");
 });
 
+export const encounterTallySchema = z.object({
+  count: z.number().int().nonnegative(),
+  firstEncounteredAt: utcTimestamp.nullable(),
+  lastEncounteredAt: utcTimestamp.nullable(),
+  closestApproachMi: z.number().finite().nonnegative().nullable(),
+});
+export type EncounterTally = z.infer<typeof encounterTallySchema>;
+
 export const aircraftProfileSchema = z.object({
   aircraftId: z.uuid(),
   icao24: z.string().regex(/^[0-9a-f]{6}$/),
@@ -84,6 +92,11 @@ export const aircraftProfileSchema = z.object({
     actualOperatorForFlight: z.literal("Unknown"),
   }),
   statisticsBySource: z.array(sourceStatisticsSchema),
+  /**
+   * Observed radius entries saved in the caller's encounter log (lifetime, per account), not polling updates.
+   * Null when the log is unavailable (not migrated, or the lookup failed); older servers omit it.
+   */
+  encounters: encounterTallySchema.nullish(),
   receivedAt: utcTimestamp,
 }).superRefine((profile, context) => {
   if (Date.parse(profile.firstObservedAt) > Date.parse(profile.lastObservedAt)) {
