@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { Hono } from "hono";
+import type { AppVariables } from "../http.js";
 import type { Queryable } from "../db.js";
 import { profileRoutes } from "./profile.js";
 import { aircraftProfileSchema } from "../../src/domain/profile.js";
@@ -109,5 +111,52 @@ describe("current published FAA snapshot resolution", () => {
   it("rejects an unpublished snapshot even if returned by the query adapter", async () => {
     const result = await profile(registryDb([registry], { ...snapshot, status: "staging" }));
     expect(result.registryMatch).toMatchObject({ status: "unmatched", unavailableReason: "no_published_snapshot", nNumber: { value: null } });
+  });
+});
+
+// Synthetic tally vectors only; no database connection or real encounter records are used.
+describe("profile encounter count", () => {
+  const userId = "44444444-4444-4444-8444-444444444444";
+  function tallyDb(tally: unknown): { db: Queryable; params: unknown[][] } {
+    const params: unknown[][] = [];
+    const db: Queryable = { query: async (sql: string, values?: unknown[]) => {
+      if (sql.includes("user_aircraft_tallies")) {
+        params.push(values ?? []);
+        if (tally instanceof Error) throw tally;
+        return { rows: tally ? [tally] : [] } as never;
+      }
+      return database(null).query(sql, values);
+    } };
+    return { db, params };
+  }
+  async function asUser(db: Queryable, user: string | null = userId) {
+    const app = new Hono<{ Variables: AppVariables }>();
+    app.use("*", async (c, next) => { if (user) c.set("user", { id: user, email: null }); await next(); });
+    app.route("/", profileRoutes(db));
+    const response = await app.request("/?icao24=ABCDEF");
+    expect(response.status).toBe(200);
+    return aircraftProfileSchema.parse(await response.json());
+  }
+
+  it("reports the account's lifetime encounter tally, scoped to the verified user", async () => {
+    const { db, params } = tallyDb({ encounter_count: 7, first_encountered_at: new Date("2026-11-01T12:00:00Z"), last_encountered_at: new Date("2026-12-10T18:30:00Z"), closest_approach_nm: 1 });
+    const result = await asUser(db);
+    expect(params).toEqual([[userId, "abcdef"]]);
+    expect(result.encounters).toMatchObject({ count: 7, firstEncounteredAt: "2026-11-01T12:00:00.000Z", lastEncounteredAt: "2026-12-10T18:30:00.000Z" });
+    expect(result.encounters?.closestApproachMi).toBeCloseTo(1.15078, 4);
+  });
+  it("reports zero, not Unknown, when the account has no encounters with this aircraft", async () => {
+    const result = await asUser(tallyDb(null).db);
+    expect(result.encounters).toEqual({ count: 0, firstEncounteredAt: null, lastEncounteredAt: null, closestApproachMi: null });
+  });
+  it("returns null instead of failing the profile when the log is unavailable", async () => {
+    const missing = Object.assign(new Error("relation does not exist"), { code: "42P01" });
+    expect((await asUser(tallyDb(missing).db)).encounters).toBeNull();
+    expect((await asUser(tallyDb(new Error("boom")).db)).encounters).toBeNull();
+  });
+  it("never reads a tally without a verified user", async () => {
+    const { db, params } = tallyDb({ encounter_count: 3, first_encountered_at: null, last_encountered_at: null, closest_approach_nm: null });
+    expect((await asUser(db, null)).encounters).toBeNull();
+    expect(params).toEqual([]);
   });
 });

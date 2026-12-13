@@ -159,6 +159,14 @@ export default function App() {
   const replayVisits = snapshotVisit && !logVisits.some((visit) => visitKey(visit) === visitKey(snapshotVisit))
     ? [snapshotVisit, ...logVisits] : logVisits;
   const selectedVisit = replayVisits.find((visit) => visitKey(visit) === selectedEntry);
+  // Encounter numbers (oldest = #1) are only shown when the saved log is the source: visits there are newest first and
+  // visitCount is the lifetime total, so the newest visit is #visitCount. Window-recomputed lists are not numbered.
+  const encounterNumberFor = (visit: NettedVisit) => {
+    if (netted.data?.source !== "log" || !selectedLogAircraft) return null;
+    const index = logVisits.findIndex((entry) => visitKey(entry) === visitKey(visit));
+    return index < 0 ? null : selectedLogAircraft.visitCount - index;
+  };
+  const selectedEncounterNumber = selectedVisit ? encounterNumberFor(selectedVisit) : null;
   const track = useQuery({
     queryKey: ["recent-track", selectedIcao24, selectedVisit ? visitKey(selectedVisit) : null, signedIn],
     queryFn: ({ signal }) => fetchRecentTrack(selectedIcao24!, signal, selectedVisit ? encounterReplayWindow(selectedVisit) : undefined),
@@ -339,7 +347,7 @@ export default function App() {
                   <label htmlFor="encounter-replay">Recorded encounter</label>
                   <select id="encounter-replay" value={selectedVisit ? visitKey(selectedVisit) : ""} onChange={(event) => { const visit = replayVisits.find((entry) => visitKey(entry) === event.target.value); setReplaySnapshot(visit && selectedIcao24 ? { icao24: selectedIcao24, visit, account: reviewAccount } : null); setSelectedEntry(event.target.value); setReplayIndex(0); }}>
                     <option value="">All recorded observations · last 24 hours</option>
-                    {replayVisits.map((visit) => <option key={visitKey(visit)} value={visitKey(visit)}>{new Date(visit.enteredAt).toLocaleString()} · {visit.observationCount} inside sightings</option>)}
+                    {replayVisits.map((visit) => { const number = encounterNumberFor(visit); return <option key={visitKey(visit)} value={visitKey(visit)}>{number == null ? "" : `#${number} · `}{new Date(visit.enteredAt).toLocaleString()} · {visit.observationCount} inside sightings</option>; })}
                   </select>
                   {selectedVisit && <p className="fine-print">Includes up to 10 minutes of recorded approach and departure on either side, within a 24-hour request. Coverage depends on collection and retention. {selectedVisit.centerLatitude == null ? "Historical center unknown." : "Map uses the saved entry center; follow-me may have moved during this encounter."}</p>}
                   {track.isFetching && track.data && <p role="status" className="fine-print">Refreshing recorded observations…</p>}
@@ -377,7 +385,7 @@ export default function App() {
                       : profile.error instanceof AuthenticationRequiredError ? <p className="notice notice-warn">Sign in to see aircraft profiles.</p>
                         : profile.error instanceof ProviderNotConfiguredError ? <p className="notice notice-warn">Aircraft profiles are not configured. No profile facts are fabricated.</p>
                           : profile.isError ? <p className="notice notice-error" role="alert">Aircraft profile unavailable: {profile.error.message}</p>
-                            : profile.data ? <AircraftProfilePanel profile={profile.data} /> : null}
+                            : profile.data ? <AircraftProfilePanel profile={profile.data} selectedEncounterNumber={selectedEncounterNumber} /> : null}
                 </>
               )}
             </div>

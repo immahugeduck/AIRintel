@@ -4,10 +4,38 @@ import { z } from "zod";
 import { iso, type Queryable } from "../db.js";
 import { percentile, type AppVariables } from "../http.js";
 import { lookupCurrentRegistry } from "../registry.js";
+import { nmToMiles } from "../../src/domain/units.js";
+import type { EncounterTally } from "../../src/domain/profile.js";
 
 const icaoSchema = z.string().trim().toLowerCase().regex(/^[0-9a-f]{6}$/);
 
 const unknownField = (source = "FAA registry") => ({ value: null, evidenceLevel: "unknown", status: "unknown", source, sourceRecordId: null, sourceEffectiveAt: null, matchMethod: null, limitations: ["No time-applicable source record is available."] });
+
+/**
+ * Lifetime encounter tally (observed radius entries) from the caller's saved log, keyed by the verified JWT subject.
+ * Never fatal: null when there is no verified user, the log is not migrated, or the lookup fails.
+ */
+async function loadEncounterTally(db: Queryable, userId: string | undefined, icao24: string): Promise<EncounterTally | null> {
+  if (!userId) return null;
+  try {
+    const { rows } = await db.query<{ encounter_count: number; first_encountered_at: Date | null; last_encountered_at: Date | null; closest_approach_nm: number | null }>(
+      `select encounter_count, first_encountered_at, last_encountered_at, closest_approach_nm
+         from airintel_private.user_aircraft_tallies where user_id = $1::uuid and icao24 = $2`,
+      [userId, icao24],
+    );
+    const row = rows[0];
+    if (!row || row.encounter_count <= 0) return { count: 0, firstEncounteredAt: null, lastEncounteredAt: null, closestApproachMi: null };
+    return {
+      count: row.encounter_count,
+      firstEncounteredAt: iso(row.first_encountered_at) ?? null,
+      lastEncounteredAt: iso(row.last_encountered_at) ?? null,
+      closestApproachMi: row.closest_approach_nm == null ? null : nmToMiles(row.closest_approach_nm),
+    };
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== "42P01") log("warn", "profile_encounter_tally_failed", errorFields(error));
+    return null;
+  }
+}
 
 export function profileRoutes(db: Queryable) {
   const app = new Hono<{ Variables: AppVariables }>();
@@ -25,7 +53,7 @@ export function profileRoutes(db: Queryable) {
 
       const windowEnd = new Date();
       const windowStart = new Date(windowEnd.getTime() - 90 * 86_400_000);
-      const [matchResult, operatorResult, positionResult] = await Promise.all([
+      const [matchResult, operatorResult, positionResult, encounters] = await Promise.all([
         lookupCurrentRegistry(db, aircraft, windowEnd),
         db.query<{ operator_name: string; source_url: string; source_effective_at: Date | null; limitations: string[] }>(
           `select operator_name, source_url, source_effective_at, limitations from public.aircraft_operator_associations
@@ -40,6 +68,7 @@ export function profileRoutes(db: Queryable) {
             order by p.observed_at desc limit 5001`,
           [aircraft.id, windowStart, windowEnd],
         ),
+        loadEncounterTally(db, c.get("user")?.id, aircraft.icao24),
       ]);
 
       const record = matchResult.record;
@@ -107,6 +136,7 @@ export function profileRoutes(db: Queryable) {
         },
         operator: { documentedOperator, actualOperatorForFlight: "Unknown" },
         statisticsBySource,
+        encounters,
         receivedAt: new Date().toISOString(),
       });
     } catch (error) {

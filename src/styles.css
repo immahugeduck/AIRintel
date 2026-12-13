@@ -449,6 +449,12 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 .replay-facts div, .profile-field { padding: .6rem .7rem; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
 .replay-facts dt, .profile-field dt { color: var(--text-faint); font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
 .replay-facts dd { font-family: var(--font-mono); font-size: .92rem; overflow-wrap: anywhere; }
+.encounter-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: .6rem; margin: .4rem 0 .8rem; }
+.encounter-summary div { padding: .6rem .7rem; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
+.encounter-summary dt { color: var(--text-faint); font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+.encounter-summary dd { font-family: var(--font-mono); font-size: .92rem; overflow-wrap: anywhere; }
+.encounter-summary .encounter-count { font-size: 1.5rem; font-weight: 700; }
+.encounter-summary small { grid-column: 1 / -1; color: var(--text-faint); font-size: .75rem; }
 .gap-note { color: var(--text-muted); font-size: .85rem; }
 .profile-grid { display: grid; gap: .85rem; }
 .profile-grid article, .statistics { display: grid; gap: .6rem; min-width: 0; }
