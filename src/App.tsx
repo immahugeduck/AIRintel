@@ -236,7 +236,9 @@ export default function App() {
   const openNetSettings = () => { closeDrawerIfOpen(); go("more"); };
   const closeDrawerIfOpen = () => { if (drawerOpen) closeDrawer(); };
 
-  const selectedRow = radiusRows.find((row) => row.icao24 === selectedIcao24) ?? null;
+  const selectedRow = radiusRows.find((row) => row.icao24 === selectedIcao24)
+    ?? (selectedIcao24 ? buildRadiusRows((aircraft.data?.contextObservations ?? []).filter((point) => point.icao24 === selectedIcao24), [], { latitude, longitude }, aircraft.data?.contextRadiusNm ?? 100)[0] : undefined)
+    ?? null;
   const selectedNetted = nettedState.kind === "loading" ? null : nettedState.aircraft.find((item) => item.icao24 === selectedIcao24) ?? null;
   const selectAircraft = (icao24: string) => { setSelectedIcao24(icao24); setSelectedEntry(""); setReplaySnapshot(null); setReplayIndex(0); };
 
@@ -306,7 +308,7 @@ export default function App() {
           </div>
           <ErrorBoundary label="The map">
             <Suspense fallback={<div className="map-loading" role="status"><span className="spinner" aria-hidden="true" /> Loading map…</div>}>
-              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
+              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} contextObservations={aircraft.data?.contextObservations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
             </Suspense>
             {view === "map" && !drawerOpen && reviewNotice && <div className="review-map-notice">{reviewNotice}</div>}
           </ErrorBoundary>
@@ -440,6 +442,7 @@ export default function App() {
           onPrevious={canHop ? () => hop(-1) : undefined}
           onNext={canHop ? () => hop(1) : undefined}
           position={selectedIndex === -1 ? null : { index: selectedIndex, total: radiusRows.length }}
+          outsideRadius={selectedIndex === -1 && selectedRow !== null}
           compared={pinnedPaths.includes(selectedIcao24)}
           onToggleCompare={() => togglePinned(selectedIcao24)}
           compareFull={pinnedPaths.length >= MAX_PINNED_PATHS}

@@ -139,7 +139,7 @@ describe("live view -> flight recorder contribution", () => {
       const app = createApp({ db, verifier, allowedOrigins: new Set([origin]), adsb: { provider: "adsb_lol", baseUrl: "https://example.test" } });
       const anonymous = await app.request("/aircraft-nearby?lat=40&lon=-86&radiusNm=6", { headers: { origin } });
       const anonymousBody = await anonymous.json() as Record<string, unknown>;
-      expect(Object.keys(anonymousBody).sort()).toEqual(["observations", "receivedAt", "recording", "sources"]);
+      expect(Object.keys(anonymousBody).sort()).toEqual(["contextObservations", "contextRadiusNm", "observations", "receivedAt", "recording", "sources"]);
       expect(anonymousBody.recording).toBe("not_signed_in");
       expect(db.sql.some((text) => text.includes("record_aircraft_observation"))).toBe(false);
       const signedIn = await app.request("/aircraft-nearby?lat=40&lon=-86&radiusNm=6", { headers: { origin, ...authed } });
@@ -147,7 +147,10 @@ describe("live view -> flight recorder contribution", () => {
       expect(db.sql.some((text) => text.includes("record_aircraft_observation"))).toBe(true);
       // Reuse the same upstream aircraft, now outside the inner radius but inside the widened context query.
       const outside = await app.request("/aircraft-nearby?lat=40.15&lon=-86&radiusNm=6", { headers: { origin, ...authed } });
-      expect(await outside.json()).toMatchObject({ observations: [], recording: "recorded" });
+      const outsideBody = await outside.json() as { observations: Record<string, unknown>[]; contextObservations: Record<string, unknown>[] };
+      expect(outsideBody).toMatchObject({ observations: [], contextObservations: [{ icao24: "abc123" }], recording: "recorded" });
+      // Context rows are the same normalized observations as inside rows: no raw provider payload leaks through them.
+      expect(Object.keys(outsideBody.contextObservations[0]!).sort()).toEqual(Object.keys((anonymousBody.observations as Record<string, unknown>[])[0]!).sort());
       expect(db.sql.filter((text) => text.includes("record_aircraft_observation"))).toHaveLength(2);
     } finally {
       vi.unstubAllGlobals();

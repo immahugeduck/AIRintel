@@ -40,6 +40,20 @@ describe("GET /aircraft-nearby provider fallback", () => {
     // Reuse the existing fixture: ~4.8 NM from this center, outside 2 NM but inside the 6 NM context.
     const json = await (await get("/aircraft-nearby?lat=39.77&lon=-86.16&radiusNm=2")).json() as Record<string, unknown>;
     expect(json.observations).toEqual([]);
+    // Map-only context: returned separately so it is never counted as inside the radius.
+    expect(json).toMatchObject({ contextObservations: [{ icao24: "aaa111" }], contextRadiusNm: 6 });
+  });
+
+  it("drops aircraft beyond the context ring and keeps inside aircraft out of the context list", async () => {
+    // TEST FIXTURES ONLY: one aircraft ~0.6 NM from the center, one ~4.8 NM, one ~30 NM.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ now: NOW_MS, ac: [
+      { hex: "ccc333", lat: 39.78, lon: -86.15, alt_geom: 4000, seen_pos: 1 },
+      { hex: "aaa111", lat: 39.7, lon: -86.1, alt_geom: 4000, seen_pos: 1 },
+      { hex: "ddd444", lat: 40.27, lon: -86.16, alt_geom: 4000, seen_pos: 1 },
+    ] }))));
+    const json = await (await get("/aircraft-nearby?lat=39.77&lon=-86.16&radiusNm=2")).json() as { observations: { icao24: string }[]; contextObservations: { icao24: string }[] };
+    expect(json.observations.map((point) => point.icao24)).toEqual(["ccc333"]);
+    expect(json.contextObservations.map((point) => point.icao24)).toEqual(["aaa111"]);
   });
 
   it("omits providerFailures when adsb.lol answers", async () => {
