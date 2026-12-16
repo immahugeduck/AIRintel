@@ -54,7 +54,11 @@ export const liveRecordingStatusSchema = z.enum(["recorded", "not_signed_in", "n
 export type LiveRecordingStatus = z.infer<typeof liveRecordingStatusSchema>;
 
 export const aircraftResponseSchema = z.object({
+  /** Aircraft inside the watch radius. */
   observations: z.array(observationSchema),
+  /** Map-only context: aircraft outside the radius but within `contextRadiusNm`. Never counted as inside. Older servers omit it. */
+  contextObservations: z.array(observationSchema).default([]),
+  contextRadiusNm: z.number().finite().positive().max(100).optional(),
   receivedAt: z.iso.datetime({ offset: true }),
   sources: z.array(z.string().min(1)),
   /** Providers tried before the one in `sources` (present only when a fallback served). */

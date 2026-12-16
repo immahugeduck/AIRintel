@@ -14,6 +14,9 @@ export function liveProviderOptions(adsb: AdsbProviderConfig): ProviderFetchOpti
   return (adsb.fallbacks?.length ?? 0) > 0 ? { timeoutMs: 8_000, retries: 0, fallbackTimeoutMs: 6_000, budgetMs: 22_000 } : { timeoutMs: 8_000, retries: 1 };
 }
 
+/** The provider is queried out to this multiple of the watch radius (capped at 100 NM) for exit and approach context. */
+export const CONTEXT_RADIUS_FACTOR = 3;
+
 const querySchema = z.object({
   lat: z.coerce.number().min(-90).max(90),
   lon: z.coerce.number().min(-180).max(180),
@@ -30,12 +33,22 @@ export function aircraftRoutes(options: { adsb: AdsbProviderConfig | null; recor
     if (!parsed.success) return c.json({ error: "invalid_spatial_query" }, 400);
     if (!options.adsb) return c.json({ error: "provider_not_configured" }, 503);
     try {
-      const result = await fetchLiveAircraft(options.adsb, { lat: parsed.data.lat, lon: parsed.data.lon, radiusNm: Math.min(100, parsed.data.radiusNm * 3) }, fetch, liveProviderOptions(options.adsb));
+      const contextRadiusNm = Math.min(100, parsed.data.radiusNm * CONTEXT_RADIUS_FACTOR);
+      const result = await fetchLiveAircraft(options.adsb, { lat: parsed.data.lat, lon: parsed.data.lon, radiusNm: contextRadiusNm }, fetch, liveProviderOptions(options.adsb));
       const providerFailures = result.providerFailures ?? [];
       if (providerFailures.length > 0) log("warn", "aircraft_provider_fallback", { served: result.sources[0], failed: providerFailures.map((f) => `${f.provider}=${f.code}${f.detail ? `(${f.detail})` : ""}`).join("; ") });
       // Signed-in users with the history grant contribute these real observations to the flight recorder.
       const recording = await recordLiveObservations(options.recording ?? null, c.req.header("authorization"), { latitude: parsed.data.lat, longitude: parsed.data.lon, radiusNm: parsed.data.radiusNm, centerMode: parsed.data.center }, result);
-      return c.json({ observations: result.observations.filter((point) => distanceNm(parsed.data.lat, parsed.data.lon, point.latitude, point.longitude) <= parsed.data.radiusNm), receivedAt: result.receivedAt, sources: result.sources, ...(providerFailures.length > 0 ? { providerFailures } : {}), recording: recording.status });
+      // Inside the watch radius: the list, counts and encounters. Between the radius and the context ring: map-only
+      // context (aircraft approaching or leaving), never counted as inside.
+      const inside: typeof result.observations = [];
+      const context: typeof result.observations = [];
+      for (const point of result.observations) {
+        const distance = distanceNm(parsed.data.lat, parsed.data.lon, point.latitude, point.longitude);
+        if (distance <= parsed.data.radiusNm) inside.push(point);
+        else if (distance <= contextRadiusNm) context.push(point);
+      }
+      return c.json({ observations: inside, contextObservations: context, contextRadiusNm, receivedAt: result.receivedAt, sources: result.sources, ...(providerFailures.length > 0 ? { providerFailures } : {}), recording: recording.status });
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code) : "";
       if (code === "provider_adapter_not_implemented") return c.json({ error: "provider_adapter_not_implemented" }, 501);
