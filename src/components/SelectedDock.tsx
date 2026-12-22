@@ -22,6 +22,8 @@ type Props = {
   compareFull?: boolean | undefined;
   /** Selected from the dimmed map context: live, but outside the watch radius (not counted as an entry). */
   outsideRadius?: boolean | undefined;
+  /** `row` is the last sighting inside the radius within the past hour, not a current position. */
+  earlier?: boolean | undefined;
   /** Start expanded regardless of the remembered preference (tests, deep links). */
   initiallyExpanded?: boolean | undefined;
 };
@@ -34,14 +36,16 @@ const writeExpanded = (value: boolean) => { try { window.localStorage.setItem(ST
  * Selected-aircraft card, docked above the tab bar on phones. Collapsed (default) it is one line: call sign, altitude,
  * speed, distance and the hop buttons. Expanded it adds identity, last-seen time and the actions.
  */
-export function SelectedDock({ icao24, row, netted, onClose, onShowMap, onDetails, onPrevious, onNext, position, compared = false, onToggleCompare, compareFull = false, outsideRadius = false, initiallyExpanded, reviewStar }: Props) {
+export function SelectedDock({ icao24, row, netted, onClose, onShowMap, onDetails, onPrevious, onNext, position, compared = false, onToggleCompare, compareFull = false, outsideRadius = false, earlier = false, initiallyExpanded, reviewStar }: Props) {
   const [expanded, setExpandedState] = useState(() => initiallyExpanded ?? readExpanded());
   const setExpanded = (value: boolean) => { setExpandedState(value); writeExpanded(value); };
   const callsign = row?.callsign ?? netted?.callsign ?? null;
   const registration = row?.registration ?? netted?.registration ?? netted?.registryRegistration ?? null;
   const aircraftTypeCode = row?.aircraftTypeCode ?? netted?.aircraftTypeCode ?? netted?.registryModel ?? null;
   const name = callsign ?? registration ?? icao24.toUpperCase();
-  const summary = row
+  const summary = row && earlier
+    ? ["Not in your radius now", `was ${formatDistanceMi(row.distanceNm)}`]
+    : row
     ? [formatAltitudeFt(row.altitudeFt, row.onGround), formatSpeedMph(row.groundSpeedKt), formatDistanceMi(row.distanceNm), ...(outsideRadius ? ["outside radius"] : [])]
     : netted ? [`${netted.visitCount}× entered`, `closest ${netted.closestApproachMi.toFixed(1)} mi`] : ["Not in your radius now"];
   // Never fill registration from a call sign that happens to look like an N-number: unknown stays unknown.

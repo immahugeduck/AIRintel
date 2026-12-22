@@ -255,7 +255,6 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
   height: calc(100vh - var(--topbar-h) - var(--nav-h) - var(--safe-top) - var(--safe-bottom));
   height: calc(100dvh - var(--topbar-h) - var(--nav-h) - var(--safe-top) - var(--safe-bottom));
 }
-.desktop-only { display: none; }
 
 .map-overlay-top { position: absolute; z-index: 1000; top: .6rem; left: calc(.6rem + var(--safe-left)); right: calc(.6rem + var(--safe-right)); display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; pointer-events: none; }
 .map-overlay-top > * { pointer-events: auto; }
@@ -285,7 +284,11 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
   display: flex; gap: .7rem; padding: .35rem .65rem; border-radius: 999px;
   background: rgba(18, 26, 34, .9); border: 1px solid var(--border); color: var(--text-muted); font-size: .74rem; font-weight: 600;
 }
+.map-legend { align-items: center; }
 .map-legend span { display: inline-flex; align-items: center; gap: .3rem; }
+.legend-counts { display: inline-flex; align-items: center; gap: .8rem; min-height: var(--tap); margin: -.35rem 0 -.35rem -.65rem; padding: 0 .75rem 0 .8rem; border: 0; border-right: 1px solid var(--border-strong); border-radius: 999px 0 0 999px; background: transparent; color: var(--text); font-size: .88rem; font-weight: 600; }
+.legend-counts:hover { background: var(--surface-3); }
+.legend-counts b { font-size: 1.05rem; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .dot-aircraft { background: var(--sky); }
 .dot-selected { background: var(--amber); }
@@ -313,24 +316,77 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 .leaflet-tooltip-bottom::before { border-bottom-color: var(--border-strong); }
 .aircraft-direction-marker { background: transparent; border: 0; }
 
-/* ---------- Aircraft in radius ---------- */
-.aircraft-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
-.aircraft-row {
-  width: 100%; display: grid; align-items: center; text-align: left;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "call call dist" "alt speed seen";
-  gap: .15rem .9rem; min-height: 64px; padding: .7rem .85rem;
-  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); color: var(--text);
-  transition: border-color .15s var(--ease), background-color .15s var(--ease);
+/* ---------- Aircraft page: flight strips ----------
+   Modelled on a controller's flight progress strip: one hard-edged strip per aircraft, ruled into fixed boxes so the
+   same fact is always in the same place. Edge color matches the map: sky = inside now, amber = selected. */
+.strip-board { display: grid; gap: 1.75rem; min-width: 0; }
+.strip-now { display: grid; gap: .85rem; min-width: 0; align-content: start; }
+.strip-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; padding: .25rem .1rem 0; }
+.strip-header h2 { display: flex; align-items: baseline; gap: .55rem; font-size: 1.3rem; }
+.strip-count { font-size: 2.5rem; line-height: 1; font-weight: 600; color: var(--sky); }
+.strip-header p { font-size: .9rem; }
+.strip-sort { display: flex; gap: .4rem; overflow-x: auto; scrollbar-width: none; }
+.strip-sort::-webkit-scrollbar { display: none; }
+.strips { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.strip {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; overflow: hidden;
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-left: 6px solid var(--sky); border-radius: 3px;
 }
-.aircraft-row:hover { border-color: var(--border-strong); }
-.aircraft-row.is-selected { border-color: var(--amber); background: linear-gradient(0deg, var(--amber-soft), var(--amber-soft)), var(--surface-2); }
-.cell-callsign { grid-area: call; font-size: 1.1rem; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cell-distance { grid-area: dist; justify-self: end; color: var(--amber); font-weight: 600; font-size: 1.05rem; }
-.cell-altitude { grid-area: alt; color: var(--text-muted); font-size: .88rem; white-space: nowrap; }
-.cell-speed { grid-area: speed; color: var(--text-muted); font-size: .88rem; white-space: nowrap; }
-.cell-seen { grid-area: seen; justify-self: end; color: var(--text-faint); font-size: .82rem; white-space: nowrap; }
-.aircraft-row-labels { display: none; }
+.strip.is-selected { border-color: var(--amber); }
+.strip .review-star { margin: .35rem; background: transparent; border-color: transparent; }
+.strip-main {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .6rem .75rem; min-width: 0;
+  padding: .65rem 0 0 .7rem; border: 0; background: transparent; color: var(--text); text-align: left;
+}
+.strip-main:focus-visible { outline-offset: -3px; }
+.strip-main small { display: block; color: var(--text-muted); font-size: .8rem; line-height: 1.35; }
+.strip-scope { width: 54px; height: 54px; }
+.scope-rim { fill: var(--bg-deep); stroke: #39ff8a; stroke-opacity: .6; }
+.scope-ring { fill: none; stroke: var(--border-strong); stroke-dasharray: 2 3; }
+.scope-north { stroke: var(--text-muted); stroke-width: 1.5; }
+.scope-me { fill: var(--signal); }
+.scope-plane { fill: var(--sky); }
+.is-selected .scope-plane { fill: var(--amber); }
+.strip-ident { min-width: 0; }
+.strip-ident strong { display: block; font-size: 1.25rem; font-weight: 600; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.strip-main .strip-netted { color: var(--amber); }
+.strip-cell { min-width: 0; padding: .5rem .6rem .6rem; border-top: 1px solid var(--border-strong); }
+.strip-cell b { display: block; font-size: .95rem; font-weight: 600; white-space: nowrap; }
+.trend { margin-left: .3rem; font-style: normal; font-size: .7em; vertical-align: .1em; }
+.trend.is-climbing { color: var(--signal); }
+.trend.is-descending { color: var(--warn); }
+.strip-earlier { display: grid; gap: .6rem; align-content: start; min-width: 0; }
+.strip-earlier p { font-size: .88rem; }
+.strip-earlier ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.earlier-row {
+  width: 100%; min-height: var(--tap); display: grid; grid-template-columns: minmax(0, 1fr) 6rem 5rem; align-items: center; gap: .5rem;
+  padding: .45rem .25rem; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text-muted); font-size: .88rem; text-align: left;
+}
+.earlier-row strong { font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.earlier-row span, .earlier-row time { text-align: right; white-space: nowrap; }
+.earlier-row[aria-pressed="true"] strong { color: var(--amber); }
+
+/* Phone: identity on top, then the three boxes across the full strip under it. */
+@media (max-width: 767px) {
+  .strip { position: relative; grid-template-columns: minmax(0, 1fr); }
+  .strip .review-star { position: absolute; top: 0; right: 0; }
+  .strip-main { grid-template-columns: repeat(20, minmax(0, 1fr)); gap: .6rem 0; padding: .65rem 0 0; }
+  .strip-scope { grid-column: 1 / 5; justify-self: center; }
+  .strip-ident { grid-column: 5 / -1; padding: 0 3.2rem 0 .4rem; }
+  .strip-where { grid-column: 1 / 7; }
+  .strip-altitude { grid-column: 7 / 15; border-left: 1px solid var(--border-strong); }
+  .strip-speed { grid-column: 15 / -1; border-left: 1px solid var(--border-strong); }
+  .strip-cell { align-self: stretch; padding-inline: .5rem .3rem; }
+  .strip-main .strip-cell small { font-size: .74rem; }
+  .strip-cell b { font-size: .9rem; }
+}
+/* Wide: every box on one line. */
+@media (min-width: 768px) {
+  .strip { align-items: center; }
+  .strip-main { grid-template-columns: auto minmax(8.5rem, 1.3fr) minmax(7.5rem, 1fr) minmax(9.5rem, 1.2fr) minmax(7.5rem, 1fr); gap: 0 .8rem; padding: 0 0 0 .7rem; min-height: 78px; }
+  .strip-cell { align-self: stretch; display: grid; align-content: center; padding: .5rem 0 .5rem .85rem; border-top: 0; border-left: 1px solid var(--border-strong); }
+  .strip-cell b { font-size: 1.05rem; }
+}
 
 /* ---------- Netted ---------- */
 .netted-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
@@ -472,20 +528,8 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 .statistics-grid > div { display: grid; gap: .2rem; padding: .7rem; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); font-size: .88rem; color: var(--text-muted); overflow-wrap: anywhere; }
 .statistics-grid strong { color: var(--text); }
 
-/* ---------- ≥ 640px: tabular aircraft rows ---------- */
+/* ---------- ≥ 640px ---------- */
 @media (min-width: 640px) {
-  .aircraft-row, .aircraft-row-labels {
-    grid-template-columns: minmax(0, 1.15fr) repeat(3, minmax(0, 1fr)) max-content;
-    grid-template-areas: "call dist alt speed seen";
-    min-height: 52px;
-  }
-  .aircraft-row-labels { display: grid; min-height: 0 !important; padding: 0 .85rem; border: 0; background: transparent; color: var(--text-faint); font-size: .72rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
-  .aircraft-row-labels span:nth-child(n+2) { text-align: right; }
-  .aircraft-row-labels span:last-child { min-width: 8.6rem; }
-  .cell-seen { min-width: 8.6rem; text-align: right; }
-  .cell-distance, .cell-altitude, .cell-speed, .cell-seen { justify-self: end; font-size: .95rem; }
-  .cell-altitude, .cell-speed { color: var(--text); }
-  .cell-seen { color: var(--text-muted); }
   .profile-grid { grid-template-columns: 1fr 1fr; }
   .statistics-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
   .sheet-backdrop { align-items: center; padding: 1.5rem; }
@@ -517,11 +561,13 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
     display: block; position: sticky; top: calc(var(--topbar-h) + 1rem);
     height: calc(100dvh - var(--topbar-h) - 2.25rem); border-radius: var(--radius-lg); overflow: hidden; border: 1px solid var(--border);
   }
-  .content-region, .app-shell[data-view="map"] .content-region { display: grid; align-content: start; }
-  .desktop-only { display: block; }
+  .content-region { align-content: start; }
+  /* Map and Aircraft each get the whole width: one is only the map, the other only the strips. */
+  .app-shell[data-view="map"] .app-main, .app-shell[data-view="aircraft"] .app-main { grid-template-columns: minmax(0, 1fr); }
+  .app-shell[data-view="aircraft"] .map-region { display: none; }
+  .app-shell[data-view="aircraft"] .content-region { max-width: 1320px; }
+  .app-shell[data-view="aircraft"]:has(.selected-dock) .app-main { padding-bottom: 14rem; }
   .selected-dock { left: calc(var(--sidebar-w) + 2.25rem); right: auto; bottom: 2.25rem; }
-  .aircraft-row, .aircraft-row-labels { gap: .15rem .6rem; }
-  .cell-distance, .cell-altitude, .cell-speed, .cell-seen { font-size: .9rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -677,7 +723,6 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 /* Review Later */
 .review-star { min-width: 44px; min-height: 44px; padding: 0; flex: none; font-size: 1.35rem; }
 .review-star[aria-pressed="true"] { color: #f2b544; }
-.review-aircraft-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; gap: .35rem; }
 .review-items { list-style: none; margin: 1rem 0; padding: 0; display: grid; gap: .75rem; }
 .review-card { border: 1px solid var(--border, #394351); border-radius: .65rem; padding: .85rem; min-width: 0; }
 .review-card h3 { margin: 0; }
@@ -693,3 +738,13 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 }
 .review-map-notice { position: absolute; z-index: 800; top: .5rem; left: .5rem; right: .5rem; }
 .nav-item > span[aria-hidden="true"] { font-size: 24px; line-height: 24px; }
+
+@media (min-width: 1240px) {
+  .strip-board:has(.strip-earlier) { grid-template-columns: minmax(0, 1fr) 300px; gap: 2rem; }
+}
+
+/* Narrow phones: keep the live counts, drop the two self-evident keys so the legend clears the zoom buttons. */
+@media (max-width: 480px) {
+  .legend-counts { margin-right: -.65rem; border-right: 0; border-radius: 999px; }
+  .legend-counts ~ span { display: none; }
+}

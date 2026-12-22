@@ -23,7 +23,7 @@ import { SelectedDock } from "./components/SelectedDock";
 import type { MapPath } from "./components/LiveMap";
 import type { AircraftObservation, TrackPoint } from "./domain/aircraft";
 import { NETTED_DEFAULT_HOURS, countRadiusVisits, toNettedDto, type NettedVisit } from "./domain/netted";
-import { buildRadiusRows } from "./domain/radius-list";
+import { buildRadiusRows, splitRadiusRows } from "./domain/radius-list";
 import { VISIT_GAP_MINUTES, knotsToMph, milesToNm, nmToMiles } from "./domain/units";
 import { useFollowMe } from "./lib/use-follow-me";
 import { useNet } from "./lib/use-net";
@@ -59,6 +59,9 @@ const envNumber = (value: string | undefined, fallback: number) => {
 };
 const visitKey = (visit: NettedVisit) => visit.id ?? visit.enteredAt;
 const SESSION_WINDOW_MS = 6 * 3_600_000;
+/** A failing feed keeps its last answer this long before those positions stop counting as "now". */
+const LIVE_GRACE_MS = 2 * 60_000;
+const NO_LIVE: AircraftObservation[] = [];
 
 export default function App() {
   const session = useSession();
@@ -204,9 +207,14 @@ export default function App() {
     });
   }, [aircraft.data, areaKey]);
 
-  const radiusRows = useMemo(
-    () => buildRadiusRows(aircraft.data?.observations ?? [], nearby.data?.matches ?? [], { latitude, longitude }, radiusNm),
-    [aircraft.data, nearby.data, latitude, longitude, radiusNm],
+  // One source for every count: `radiusRows` is what the live feed reports inside the radius, signed in or not. Recorded
+  // sightings (the account's recorder plus this visit) only feed the separate "Seen in the last hour" list.
+  const feedLost = aircraft.isError && Date.now() - aircraft.dataUpdatedAt > LIVE_GRACE_MS;
+  const liveInside = feedLost ? NO_LIVE : aircraft.data?.observations ?? NO_LIVE;
+  const liveContext = feedLost ? NO_LIVE : aircraft.data?.contextObservations ?? NO_LIVE;
+  const { now: radiusRows, earlier: earlierRows } = useMemo(
+    () => splitRadiusRows(liveInside, [...(nearby.data?.matches ?? []), ...(sessionObs.area === areaKey ? sessionObs.observations : [])], { latitude, longitude }, radiusNm, Date.now()),
+    [liveInside, nearby.data, sessionObs, areaKey, latitude, longitude, radiusNm],
   );
 
   const nettedState: NettedState = useMemo(() => {
@@ -237,8 +245,10 @@ export default function App() {
   const closeDrawerIfOpen = () => { if (drawerOpen) closeDrawer(); };
 
   const selectedRow = radiusRows.find((row) => row.icao24 === selectedIcao24)
-    ?? (selectedIcao24 ? buildRadiusRows((aircraft.data?.contextObservations ?? []).filter((point) => point.icao24 === selectedIcao24), [], { latitude, longitude }, aircraft.data?.contextRadiusNm ?? 100)[0] : undefined)
+    ?? (selectedIcao24 ? buildRadiusRows(liveContext.filter((point) => point.icao24 === selectedIcao24), [], { latitude, longitude }, aircraft.data?.contextRadiusNm ?? 100)[0] : undefined)
     ?? null;
+  const selectedEarlier = selectedRow ? null : earlierRows.find((row) => row.icao24 === selectedIcao24) ?? null;
+  const visitCounts = useMemo(() => (nettedState.kind === "ready" ? new Map(nettedState.aircraft.map((item) => [item.icao24, item.visitCount])) : null), [nettedState]);
   const selectedNetted = nettedState.kind === "loading" ? null : nettedState.aircraft.find((item) => item.icao24 === selectedIcao24) ?? null;
   const selectAircraft = (icao24: string) => { setSelectedIcao24(icao24); setSelectedEntry(""); setReplaySnapshot(null); setReplayIndex(0); };
 
@@ -263,7 +273,7 @@ export default function App() {
     })),
   });
   const labelFor = (icao24: string) => {
-    const row = radiusRows.find((item) => item.icao24 === icao24);
+    const row = radiusRows.find((item) => item.icao24 === icao24) ?? earlierRows.find((item) => item.icao24 === icao24);
     const logged = nettedState.kind === "loading" ? undefined : nettedState.aircraft.find((item) => item.icao24 === icao24);
     return row?.callsign ?? logged?.callsign ?? row?.registration ?? logged?.registration ?? icao24.toUpperCase();
   };
@@ -308,7 +318,7 @@ export default function App() {
           </div>
           <ErrorBoundary label="The map">
             <Suspense fallback={<div className="map-loading" role="status"><span className="spinner" aria-hidden="true" /> Loading map…</div>}>
-              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={aircraft.data?.observations ?? []} contextObservations={aircraft.data?.contextObservations ?? []} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
+              <LiveMap id="live-feed" settingsOpen={mapSettingsOpen} onSettingsOpenChange={setMapSettingsOpen} center={view === "history" && selectedVisit?.centerLatitude != null && selectedVisit.centerLongitude != null ? [selectedVisit.centerLatitude, selectedVisit.centerLongitude] : [latitude, longitude]} observations={liveInside} contextObservations={liveContext} countsReady={aircraft.data !== undefined && !feedLost} onOpenList={() => go("aircraft")} selectedIcao24={selectedIcao24} onSelectAircraft={selectAircraft} radiusMi={view === "history" && selectedVisit ? selectedVisit.radiusMi ?? radiusMi : radiusMi} trackPoints={track.data?.points ?? []} replayIndex={replayIndex} showReplay={view === "history"} paths={view === "history" ? [] : mapPaths} onUnpinPath={togglePinned} />
             </Suspense>
             {view === "map" && !drawerOpen && reviewNotice && <div className="review-map-notice">{reviewNotice}</div>}
           </ErrorBoundary>
@@ -316,10 +326,8 @@ export default function App() {
 
         <div className="content-region">
           <ErrorBoundary key={view} label="This view">
-          {(view === "map" || view === "aircraft") && (
-            <div className={view === "map" ? "desktop-only" : undefined}>
-              <AircraftList renderStar={aircraftStar} rows={radiusRows} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} loading={aircraft.isPending || (signedIn && nearby.isPending)} liveError={liveError} recordedNote={recordedNote} />
-            </div>
+          {view === "aircraft" && (
+              <AircraftList renderStar={aircraftStar} rows={radiusRows} earlier={earlierRows} visits={visitCounts} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} placeLabel={area.source === "device" ? "my location" : area.source === "saved" ? "my saved location" : "the default area"} onSetLocation={area.source === "default" ? () => go("more") : undefined} updatedAt={aircraft.dataUpdatedAt || null} loading={aircraft.isPending} liveError={feedLost || !aircraft.data ? liveError : null} recordedNote={recordedNote} />
           )}
           {view === "netted" && <NettedPanel renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
           {view === "history" && (
@@ -434,7 +442,8 @@ export default function App() {
         <SelectedDock
           icao24={selectedIcao24}
           reviewStar={aircraftStar(selectedIcao24)}
-          row={selectedRow}
+          row={selectedRow ?? selectedEarlier}
+          earlier={selectedEarlier !== null}
           netted={selectedNetted}
           onClose={() => setSelectedIcao24(null)}
           onShowMap={view === "map" ? undefined : () => go("map")}

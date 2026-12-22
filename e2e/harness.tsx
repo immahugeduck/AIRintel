@@ -23,10 +23,10 @@ import "../src/styles.css";
 const FIXTURE = "TEST-FIXTURE";
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const rows: RadiusRow[] = [
-  { icao24: "f00001", callsign: "TEST101", registration: null, distanceNm: 1.4, altitudeFt: 3200, onGround: null, groundSpeedKt: 118, trackDeg: 90, observedAt: minutesAgo(0), origin: "live", provider: FIXTURE, latitude: 0, longitude: 0 },
-  { icao24: "f00002", callsign: "TEST202", registration: null, distanceNm: 2.8, altitudeFt: 11250, onGround: null, groundSpeedKt: 305, trackDeg: 180, observedAt: minutesAgo(1), origin: "live", provider: FIXTURE, latitude: 0, longitude: 0 },
-  { icao24: "f00003", callsign: null, registration: null, distanceNm: 4.9, altitudeFt: null, onGround: null, groundSpeedKt: null, trackDeg: null, observedAt: minutesAgo(3), origin: "recorded", provider: FIXTURE, latitude: 0, longitude: 0 },
-  { icao24: "f00004", callsign: "TESTLONGCS", registration: null, distanceNm: 5.9, altitudeFt: 0, onGround: true, groundSpeedKt: 12, trackDeg: 0, observedAt: minutesAgo(12), origin: "recorded", provider: FIXTURE, latitude: 0, longitude: 0 },
+  { icao24: "f00001", callsign: "TEST101", registration: null, distanceNm: 1.4, altitudeFt: 3200, onGround: null, groundSpeedKt: 118, trackDeg: 90, aircraftTypeCode: null, verticalRateFpm: 1200, bearingDeg: 300, observedAt: minutesAgo(0), origin: "live", provider: FIXTURE, latitude: 0, longitude: 0 },
+  { icao24: "f00002", callsign: "TEST202", registration: null, distanceNm: 2.8, altitudeFt: 11250, onGround: null, groundSpeedKt: 305, trackDeg: 180, aircraftTypeCode: null, verticalRateFpm: -640, bearingDeg: 170, observedAt: minutesAgo(1), origin: "live", provider: FIXTURE, latitude: 0, longitude: 0 },
+  { icao24: "f00003", callsign: null, registration: null, distanceNm: 4.9, altitudeFt: null, onGround: null, groundSpeedKt: null, trackDeg: null, aircraftTypeCode: null, verticalRateFpm: null, bearingDeg: 40, observedAt: minutesAgo(3), origin: "recorded", provider: FIXTURE, latitude: 0, longitude: 0 },
+  { icao24: "f00004", callsign: "TESTLONGCS", registration: null, distanceNm: 5.9, altitudeFt: 0, onGround: true, groundSpeedKt: 12, trackDeg: 0, aircraftTypeCode: null, verticalRateFpm: null, bearingDeg: 40, observedAt: minutesAgo(12), origin: "recorded", provider: FIXTURE, latitude: 0, longitude: 0 },
 ];
 const visit = (enteredMinutesAgo: number, stayMinutes: number, closestMi: number, observationCount: number) => ({ enteredAt: minutesAgo(enteredMinutesAgo), lastSeenInRadiusAt: minutesAgo(enteredMinutesAgo - stayMinutes), closestMi, observationCount });
 const netted: NettedAircraft[] = [
@@ -74,7 +74,7 @@ function Harness() {
           {view === "more"
             ? <NetControl state={controlState} area={{ latitude: 39.7684, longitude: -86.1581, radiusMi: 7, source: "device", updatedAt: null }} saving={false} saveError={netCase === "stale" ? "Test fixture: the net could not be updated (server answered 500)." : null} onToggle={() => undefined} onSignIn={() => undefined} />
             : view === "aircraft"
-            ? <AircraftList rows={empty ? [] : rows} selectedIcao24={selected} onSelect={setSelected} radiusMi={7} loading={false} liveError={null} recordedNote={null} timeZone="America/Indiana/Indianapolis" />
+            ? <AircraftList rows={empty ? [] : rows.filter((row) => row.origin === "live")} earlier={empty ? [] : rows.filter((row) => row.origin === "recorded")} visits={new Map(netted.map((item) => [item.icao24, item.visitCount]))} placeLabel="my location" updatedAt={Date.now()} selectedIcao24={selected} onSelect={setSelected} radiusMi={7} loading={false} liveError={null} recordedNote={null} timeZone="America/Indiana/Indianapolis" />
             : <NettedPanel state={empty ? { ...nettedState, aircraft: [] } : nettedState} radiusMi={7} selectedIcao24={selected} onSelect={setSelected} profileLookup={false} timeZone="America/Indiana/Indianapolis" />}
         </div>
       </main>

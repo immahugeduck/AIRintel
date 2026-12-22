@@ -16,6 +16,8 @@ type Props = {
   observations?: AircraftObservation[]; selectedIcao24?: string | null; onSelectAircraft?: (icao24: string) => void;
   /** Map-only context: live aircraft outside the radius (out to the context ring), drawn dimmed and never counted. */
   contextObservations?: AircraftObservation[];
+  /** Show live counts in the legend; they count exactly the aircraft drawn. */
+  countsReady?: boolean; onOpenList?: () => void;
   /** Replay mode (History tab): the selected track with a scrubbable replay marker. */
   trackPoints?: TrackPoint[]; replayIndex?: number; showReplay?: boolean;
   /** Flight paths outside replay mode: the selected aircraft and any pinned for comparison. */
@@ -51,17 +53,23 @@ function MapCenter({ center, radiusNm }: { center: LatLngExpression; radiusNm: n
     const container = map.getContainer();
     // On phones the map is display:none while another tab is open. Fitting a 0×0 map yields NaN coordinates and
     // Leaflet throws, which took the whole map down (location or follow-me change made while on another tab).
+    let fitting = false;
+    let moved = false;
     const fit = () => {
-      if (container.clientWidth === 0 || container.clientHeight === 0) return false;
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      fitting = true;
       map.invalidateSize({ pan: false });
-      map.fitBounds(watchAreaBounds(lat, lng, radiusNm), { padding: [16, 16] });
-      return true;
+      map.fitBounds(watchAreaBounds(lat, lng, radiusNm), { padding: [16, 16], animate: false });
+      fitting = false;
     };
-    if (fit()) return;
-    // Hidden: fit as soon as the map has a size again (MapResizer's invalidateSize fires "resize").
-    const onResize = () => { if (fit()) map.off("resize", onResize); };
+    fit();
+    // The map changes width between tabs (and has no size while hidden). Re-frame the watch circle whenever that
+    // happens, until the user pans or zooms; after that the view is theirs. MapResizer's invalidateSize fires "resize".
+    const onResize = () => { if (!moved && !fitting) fit(); };
+    const onUserMove = () => { if (!fitting) moved = true; };
     map.on("resize", onResize);
-    return () => { map.off("resize", onResize); };
+    map.on("dragstart zoomstart", onUserMove);
+    return () => { map.off("resize", onResize); map.off("dragstart zoomstart", onUserMove); };
   }, [map, lat, lng, radiusNm]);
   return null;
 }
@@ -126,7 +134,7 @@ const envConfig = (): StoredMapboxConfig | null => {
   return { accessToken, style };
 };
 
-export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radiusMi = WATCH_RADIUS_MI, observations = NO_OBSERVATIONS, contextObservations = NO_OBSERVATIONS, selectedIcao24, onSelectAircraft, trackPoints = NO_TRACK_POINTS, replayIndex = 0, showReplay = false, paths = NO_PATHS, onUnpinPath }: Props) {
+export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radiusMi = WATCH_RADIUS_MI, observations = NO_OBSERVATIONS, contextObservations = NO_OBSERVATIONS, countsReady = false, onOpenList, selectedIcao24, onSelectAircraft, trackPoints = NO_TRACK_POINTS, replayIndex = 0, showReplay = false, paths = NO_PATHS, onUnpinPath }: Props) {
   const initialConfig = useMemo(() => loadStoredConfig() ?? envConfig(), []);
   const [mapboxConfig, setMapboxConfig] = useState<StoredMapboxConfig | null>(initialConfig);
   const radiusNm = milesToNm(radiusMi);
@@ -307,7 +315,15 @@ export function LiveMap({ id, settingsOpen, onSettingsOpenChange, center, radius
             ))}
           </div>
         )}
-        <p className="map-legend" aria-label="Map legend"><span><i className="dot dot-aircraft" />In radius</span>{!showReplay && <span><i className="dot dot-context" />Outside radius</span>}<span><i className="dot dot-selected" />Selected</span><span><i className="dot dot-me" />Watch center</span></p>
+        <div className="map-legend" role="group" aria-label="Map legend">
+          {countsReady && !showReplay ? (
+            <button type="button" className="legend-counts" onClick={onOpenList} aria-label={`${observations.length} aircraft inside your radius, ${contextObservations.length} nearby outside it. Open the aircraft list.`}>
+              <span><i className="dot dot-aircraft" /><b className="mono">{observations.length}</b> inside</span>
+              <span><i className="dot dot-context" /><b className="mono">{contextObservations.length}</b> nearby</span>
+            </button>
+          ) : <><span><i className="dot dot-aircraft" />Inside</span>{!showReplay && <span><i className="dot dot-context" />Nearby</span>}</>}
+          <span><i className="dot dot-selected" />Selected</span><span><i className="dot dot-me" />Center</span>
+        </div>
         {!configured && (
           <div className="map-blocker" role="status">
             <span className="radar-mark" aria-hidden="true" />
