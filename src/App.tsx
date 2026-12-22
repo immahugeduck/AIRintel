@@ -2,6 +2,7 @@ import { encounterReplayWindow, replayIndexAt } from "./domain/replay";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { fetchAircraft } from "./api/aircraft";
+import { CoverageNotMigratedError, fetchCoverage } from "./api/coverage";
 import { fetchNearbyAircraft, fetchNettedAircraft, fetchRecentTrack, fetchRouteSummary, fetchTrackInsights, searchAircraft } from "./api/history";
 import { fetchAircraftProfile } from "./api/profile";
 import { AircraftList } from "./components/AircraftList";
@@ -10,6 +11,7 @@ import { AccountSummary, AuthForm, AuthPanel } from "./components/AuthPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { EvidenceUploadPanel } from "./components/EvidenceUploadPanel";
 import { HistoryIcon, ListIcon, LogIcon, MapIcon, MoreIcon, NetIcon, PinIcon } from "./components/Icons";
+import type { CoverageState } from "./components/CoveragePanel";
 import { ControlCircles } from "./components/ControlCircles";
 import { LocationPanel } from "./components/LocationPanel";
 import { NetControl } from "./components/NetControl";
@@ -24,6 +26,7 @@ import type { MapPath } from "./components/LiveMap";
 import type { AircraftObservation, TrackPoint } from "./domain/aircraft";
 import { NETTED_DEFAULT_HOURS, countRadiusVisits, toNettedDto, type NettedVisit } from "./domain/netted";
 import { buildRadiusRows, splitRadiusRows } from "./domain/radius-list";
+import { coverageNotice } from "./domain/net-coverage";
 import { VISIT_GAP_MINUTES, knotsToMph, milesToNm, nmToMiles } from "./domain/units";
 import { useFollowMe } from "./lib/use-follow-me";
 import { useNet } from "./lib/use-net";
@@ -150,6 +153,19 @@ export default function App() {
     refetchIntervalInBackground: false,
     retry: false,
   });
+  const coverage = useQuery({
+    queryKey: ["net-coverage", reviewAccount],
+    queryFn: ({ signal }) => fetchCoverage(24, signal),
+    enabled: signedIn && (drawerOpen || view === "netted" || view === "more"),
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  const coverageState: CoverageState = !signedIn ? { kind: "signed-out" }
+    : coverage.data ? { kind: "ready", data: coverage.data }
+      : coverage.error instanceof CoverageNotMigratedError ? { kind: "not-migrated" }
+        : coverage.isError ? { kind: "error", message: coverage.error.message } : { kind: "loading" };
+  const coverageNote = coverageNotice(signedIn ? coverage.data : undefined);
   // Newly recorded live observations should show up in the Netted log right away.
   const recordedAt = aircraft.data?.recording === "recorded" ? aircraft.dataUpdatedAt : 0;
   useEffect(() => { if (recordedAt && signedIn) void netted.refetch(); }, [recordedAt]);
@@ -329,7 +345,7 @@ export default function App() {
           {view === "aircraft" && (
               <AircraftList renderStar={aircraftStar} rows={radiusRows} earlier={earlierRows} visits={visitCounts} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} placeLabel={area.source === "device" ? "my location" : area.source === "saved" ? "my saved location" : "the default area"} onSetLocation={area.source === "default" ? () => go("more") : undefined} updatedAt={aircraft.dataUpdatedAt || null} loading={aircraft.isPending} liveError={feedLost || !aircraft.data ? liveError : null} recordedNote={recordedNote} />
           )}
-          {view === "netted" && <NettedPanel renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
+          {view === "netted" && <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
           {view === "history" && (
             <div className="stack-lg">
               <section className="panel" aria-labelledby="search-heading">
@@ -413,7 +429,7 @@ export default function App() {
             <div className="stack-lg">
               <LocationPanel area={area} onChange={updateArea} follow={follow} />
               <NetControl state={net.state} area={area} saving={net.saving} saveError={net.saveError} onToggle={(enabled) => void net.setEnabled(enabled)} onSignIn={() => setAuthPrompt((value) => value + 1)} />
-              <HealthBaselinePanel state={net.state} />
+              <HealthBaselinePanel state={net.state} coverage={coverageState} onRetryCoverage={() => void coverage.refetch()} />
               <ControlCircles signedIn={signedIn} onSignIn={() => setAuthPrompt((value) => value + 1)} />
               <section className="panel" aria-labelledby="account-heading">
                 <header className="panel-header"><div><p className="eyebrow">Neon Auth</p><h2 id="account-heading">Account</h2></div></header>
@@ -435,7 +451,7 @@ export default function App() {
 
       <NettedDrawer open={drawerOpen} onClose={closeDrawer} title="Netted log" subtitle={`Entries into your ${radiusMi} mi radius`}>
         {reviewNotice}
-        <NettedPanel renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} variant="drawer" state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={(icao24) => { selectAircraft(icao24); }} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={openNetSettings} />
+        <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} variant="drawer" state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={(icao24) => { selectAircraft(icao24); }} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={openNetSettings} />
       </NettedDrawer>
 
       {selectedIcao24 && view !== "history" && view !== "more" && view !== "review" && (

@@ -41,7 +41,7 @@ const DEFAULT_NET: NetConfig = { maxAreas: 25, marginFactor: 2, minIntervalSecon
  * One portable Fetch-API app that replaces the five Supabase Edge Functions.
  *   GET /health               liveness (no origin check)
  *   GET /aircraft-nearby      live ADS-B gateway (provider-gated); records to the flight recorder for JWT + "history" callers
- *   GET /history              search / track / insights / route-summary / nearby / netted / watch-area   (JWT + "history" grant)
+ *   GET /history              search / track / insights / route-summary / nearby / netted / watch-area / coverage   (JWT + "history" grant)
  *   PUT /history?action=watch-area   save / enable / pause the always-on net            (JWT + "history" grant)
  *   PUT|DELETE /history?action=control-areas   save / remove a fixed control circle (JWT + "history" grant)
  *   GET|POST /net/sweep       always-on net sweep, Bearer CRON_SECRET (fails closed when unset)

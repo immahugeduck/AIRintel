@@ -748,3 +748,18 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
   .legend-counts { margin-right: -.65rem; border-right: 0; border-radius: 999px; }
   .legend-counts ~ span { display: none; }
 }
+
+/* Listening log. State is shown by height and pattern as well as color: solid = listening, low hatch = silent,
+   dashed outline = not known. */
+.coverage { display: grid; gap: .5rem; padding-block: .85rem; border-block: 1px solid var(--border); }
+.coverage-percent { font-size: 1.6rem; font-weight: 600; }
+.coverage-bar { position: relative; height: 36px; background: var(--bg-deep); }
+.coverage-bar i { position: absolute; bottom: 0; min-width: 1px; }
+.coverage-on { background: var(--signal); height: 100%; }
+.coverage-off { height: 45%; background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 6px); border-top: 2px solid var(--warn); }
+.coverage-bar .coverage-off { min-width: 2px; }
+.coverage-unknown { height: 100%; border: 1px dashed var(--text-faint); }
+.coverage-ends, .coverage-key { display: flex; flex-wrap: wrap; gap: .3rem 1rem; }
+.coverage-ends { justify-content: space-between; }
+.coverage-key span { display: inline-flex; align-items: center; gap: .4rem; }
+.coverage-key i { width: 16px; height: 14px; }

@@ -304,6 +304,29 @@ describe("runSweep with a stubbed provider and database", () => {
     expect(none).toMatchObject({ ok: true, status: "provider_not_configured" });
   });
 
+  it("logs a check as listening even with no aircraft, but not a failed or cut-short one", async () => {
+    const written = (stub: ReturnType<typeof stubDb>) => stub.calls.filter((call) => call.text.includes("net_coverage")).map((call) => call.params?.[0]);
+    const empty = stubDb({ areas: [area(userA, 40, -86), area(userB, 40, -86)] });
+    await runSweep(base(empty, okFetch([])));
+    expect(written(empty)).toEqual([[userA, userB]]);
+    const failed = stubDb({ areas: [area(userA, 40, -86)] });
+    await runSweep(base(failed, vi.fn(async () => new Response("down", { status: 500 })) as never));
+    expect(written(failed)).toEqual([]);
+    const cutShort = stubDb({ areas: [area(userA, 40, -86)] });
+    let clock = 0;
+    await runSweep(base(cutShort, vi.fn(async () => { clock += 47_000; return new Response(JSON.stringify(providerPayload([aircraftRow("abc001", 40, -86)])), { status: 200 }); }) as never, { now: () => clock }));
+    expect(cutShort.state.polled).toEqual([{ ids: [userA], status: "partial", success: true }]);
+    expect(written(cutShort)).toEqual([]);
+  });
+
+  it("sweeps exactly as before when the coverage table is missing", async () => {
+    const stub = stubDb({ areas: [area(userA, 40, -86)] });
+    const db: Queryable = { query: async (text, params) => { if (text.includes("net_coverage")) throw Object.assign(new Error("missing"), { code: "42P01" }); return stub.db.query(text, params); } };
+    const summary = await runSweep({ ...base(stub, okFetch([aircraftRow("abc001", 40, -86)])), db });
+    expect(summary).toMatchObject({ ok: true, status: "completed", observations: { inserted: 1 }, errors: [] });
+    expect(stub.state.released).toBe(1);
+  });
+
   it("runs the retention purge only when NET_RETENTION_DAYS is configured", async () => {
     const without = stubDb({ areas: [area(userA, 40, -86)] });
     await runSweep(base(without, okFetch([])));

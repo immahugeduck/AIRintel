@@ -62,6 +62,12 @@ Provider wait: each sweep waits up to 15 s per adsb.lol request (one retry when 
 
 Coverage caveat: between GitHub runs (when a scheduled run starts late) there can be gaps of a few minutes, and an aircraft inside the radius only during a gap is missed. Storage: ~32 s sampling records roughly 10× the positions of 5-minute polling; set `NET_RETENTION_DAYS` (e.g. 90) on Vercel to purge old observations in bounded batches during sweeps. The log shows only what was observed; nothing is interpolated.
 
+### Listening log (migration 0011)
+
+`airintel_private.net_coverage` records when the net was actually checking each account's circle, so "no aircraft" can be told apart from "nobody was listening". Each successful sweep extends the owner's newest row; a break of more than 90 s, or a moved circle, starts a new one. A check that finds nothing still counts. A failed check, or one cut short by the time budget, does not. The write is best effort: if it fails, is slow, or the table is missing, the sweep carries on and logs `net_coverage_failed`.
+
+`GET /history?action=coverage&hours=24` (1 to 168; JWT + `history` grant) returns the caller's own listening periods and gaps: times only, no coordinates. **More** shows it as a bar, and **Netted** warns when a gap passed 10 minutes. It covers the background sweep only, not recording done by the open app. Nothing is backfilled: time before the first logged check is Unknown.
+
 ### Retention
 
 `NET_RETENTION_DAYS` (≥ 7, unset by default = keep everything) makes each sweep delete positions older than that in bounded batches (at most every 6 hours). To inspect or purge manually: `npm run db:retention -- --days 90` (dry run) and `--apply`. Recommended: 90 days.

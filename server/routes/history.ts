@@ -11,6 +11,8 @@ import { MAX_VISITS_PER_AIRCRAFT, NETTED_ALGORITHM_VERSION, closestPointFrom, co
 import { VISIT_GAP_MINUTES, milesToMeters, milesToNm, nmToMiles } from "../../src/domain/units.js";
 import { iso, type Queryable } from "../db.js";
 import type { AppVariables } from "../http.js";
+import { coverageQuerySchema } from "../../src/domain/net-coverage.js";
+import { readCoverage } from "../net-coverage.js";
 import { getWatchAreaRow, toNetStatus, upsertWatchArea, watchAreaResponse } from "../net-watch.js";
 import { assessLogPatterns, assessWindowPatterns, loadProviderFlags, type PatternRunStatus, type ProviderFlags } from "../patterns.js";
 import { lookupRegistryIdentities } from "../registry.js";
@@ -78,12 +80,21 @@ export function historyRoutes(db: Queryable) {
       if (action === "netted") return await netted();
       if (action === "watch-area") return await getWatchArea();
       if (action === "control-areas") return c.json(await listControlAreas(db, c.get("user").id));
+      if (action === "coverage") return await coverage(c.req.query("hours"));
       if (action === "geocode") return await lookupAddress(c.req.query("q"));
       return c.json({ error: "invalid_action" }, 400);
     } catch (error) {
       log("error", "history_query_failed", { action: action ?? null, ...errorFields(error) });
       const missing = (action === "watch-area" || action === "control-areas") && error && typeof error === "object" && (error as { code?: unknown }).code === "42P01";
+      if (action === "coverage" && error && typeof error === "object" && (error as { code?: unknown }).code === "42P01") return c.json({ error: "coverage_not_migrated" }, 503);
       return c.json({ error: missing ? "net_not_migrated" : "history_query_failed" }, missing ? 503 : 500);
+    }
+
+    /** When the always-on net was listening for the caller (times only, no coordinates). */
+    async function coverage(rawHours: string | undefined) {
+      const parsed = coverageQuerySchema.safeParse({ hours: rawHours || undefined });
+      if (!parsed.success) return c.json({ error: "invalid_coverage_query" }, 400);
+      return c.json(await readCoverage(db, c.get("user").id, parsed.data.hours), 200, { "Cache-Control": "no-store" });
     }
 
     /** Address / place name / "lat, lon" -> one coordinate match for the location forms. */

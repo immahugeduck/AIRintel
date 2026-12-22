@@ -1,8 +1,9 @@
 import { describeCollectionHealth, evaluateBudget } from "../domain/health-baseline";
 import { useNow, type NetControlState } from "../lib/use-net";
 import { formatLastSeen } from "../domain/units";
+import { CoveragePanel, type CoverageState } from "./CoveragePanel";
 
-export function HealthBaselinePanel({ state }: { state: NetControlState }) {
+export function HealthBaselinePanel({ state, coverage, onRetryCoverage }: { state: NetControlState; coverage?: CoverageState; onRetryCoverage?: () => void }) {
   const now = useNow();
   const net = state.kind === "ready" ? state.data.net : null;
   const health = net ? describeCollectionHealth(net.state, net.lastPollStatus, net, now) : "unknown";
@@ -17,6 +18,7 @@ export function HealthBaselinePanel({ state }: { state: NetControlState }) {
       {state.kind === "unavailable" && <p className="notice notice-warn">Collection status unavailable.</p>}
       {net && <><p className="fine-print">Last successful sweep: {net.lastSuccessAt ? formatLastSeen(net.lastSuccessAt) : "Unknown"} · Last result: {net.lastPollStatus ?? "Unknown"}</p><p className="fine-print">Status received: {state.kind === "ready" ? formatLastSeen(state.data.receivedAt) : "Unknown"}</p></>}
       {health !== "healthy" && <p className="fine-print">Missing, incomplete or failed collection does not establish empty airspace.</p>}
+      {coverage && coverage.kind !== "signed-out" && <CoveragePanel state={coverage} onRetry={onRetryCoverage} />}
       <p><strong>Monthly cost: {budget === "unknown" ? "Unknown" : budget}</strong></p>
       <p className="fine-print">Verified project billing is not available in this view. Advisory thresholds: $3 warning and $5 target. Cost monitoring never stops collection or deletes records.</p>
     </section>

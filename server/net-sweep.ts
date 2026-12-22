@@ -5,6 +5,7 @@ import type { Queryable } from "./db.js";
 import { log, errorFields } from "./logger.js";
 import { acquireSweepLease, getSweepState, loadDueAreas, markAreasPolled, purgeOldObservations, releaseSweepLease, type SweepArea } from "./net-watch.js";
 import { loadDueControlAreas, markControlAreasPolled, recordControlSightings, type ControlSweepArea } from "./control-areas.js";
+import { noteCoverage } from "./net-coverage.js";
 import { recordEncounters } from "./encounters.js";
 import { toRecorderObservations } from "./live-recording.js";
 import { classifyProviderError, fetchLiveAircraft, ProviderChainError, type AdsbProviderConfig, type LiveAircraftResult, type ProviderFailure, type ProviderFetchOptions } from "./providers/adsb.js";
@@ -210,6 +211,7 @@ export async function runSweep(deps: SweepDeps): Promise<SweepSummary> {
         await markPolled(deps.db, query.members, code === "provider_timeout" || code === "provider_upstream_failed" || code === "provider_network_error" ? "provider_error" : code, false).catch((e) => log("error", "net_sweep_mark_failed", errorFields(e)));
         continue;
       }
+      const checkedAt = new Date(now());
       summary.observations.fetched += result.observations.length;
       const servedBy = result.sources[0] ?? deps.adsb.provider;
       served.set(servedBy, (served.get(servedBy) ?? 0) + 1);
@@ -255,6 +257,8 @@ export async function runSweep(deps: SweepDeps): Promise<SweepSummary> {
       if (totals.rejected > 0 && totals.inserted + totals.duplicate === 0) { status = "record_error"; success = false; addError("record_failed"); failedQueries += 1; }
       else if (totals.rejected > 0 || cut) { status = "partial"; if (cut) addError("sweep_budget_exhausted"); }
       await markPolled(deps.db, query.members, status, success).catch((e) => log("error", "net_sweep_mark_failed", errorFields(e)));
+      // Listening log: a finished check counts even with no aircraft; one cut short did not see everything, so it does not.
+      if (success && !cut) await noteCoverage(deps.db, query.members.filter((m): m is SweepArea => !isControl(m)), checkedAt);
     }
 
     if (deps.net.retentionDays && now() - started < deps.net.budgetMs) {

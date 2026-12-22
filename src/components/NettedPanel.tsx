@@ -38,6 +38,8 @@ type Props = {
   newSince?: string | null;
   /** Opens the settings where the always-on net is switched on. */
   onOpenNetSettings?: () => void;
+  /** Said when the always-on net had a long silence, so an empty stretch is not read as an empty sky. */
+  coverageNote?: string | null;
 };
 
 const VISIBLE_VISITS = 5;
@@ -250,7 +252,7 @@ const reasonCopy: Record<Extract<NettedState, { kind: "session" }>["reason"], st
 };
 
 /** Aircraft netted inside the watch radius with a visit counter and a short sourced description. */
-export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar }: Props) {
+export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar, coverageNote = null }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState<PatternFilter>("all");
   const [sort, setSort] = useState<NettedSort>("recent");
@@ -295,6 +297,7 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
         <div className="net-banner">
           <NetStatusLine status={net} />
           {net.state === "stale" && <p className="notice notice-warn" role="alert"><span>No successful sweep in the last {net.staleAfterMinutes} minutes while the net is enabled. Passes during that time may be missing. Check the scheduler (GitHub Action or cron) and <code>/api/health</code>.</span></p>}
+          {coverageNote && net.state !== "paused" && <p className="notice notice-warn coverage-note">{coverageNote}</p>}
           {net.state === "paused" && onOpenNetSettings && <button type="button" className="button button-ghost" onClick={onOpenNetSettings}>Turn on “Keep netting when app is closed”</button>}
           {net.state !== "paused" && onOpenNetSettings && <button type="button" className="link-button" onClick={onOpenNetSettings}>Net settings</button>}
         </div>
