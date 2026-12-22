@@ -24,9 +24,9 @@ describe("summarizeCoverage", () => {
     expect(moved).toMatchObject({ gaps: [], coveredMinutes: 60 });
     expect(coveredPercent(moved)).toBe(100);
   });
-  it("treats exactly 90 seconds as unbroken and 91 as a gap", () => {
+  it("treats exactly 2 minutes as unbroken and a second more as a gap", () => {
     const step = (second: number) => summarizeCoverage([period(0, 30), { startedAt: at(30, second), endedAt: at(60) }], at(-600), at(0), at(60)).gaps.length;
-    expect([step(90), step(91)]).toEqual([0, 1]);
+    expect([step(97), step(120), step(121)]).toEqual([0, 0, 1]);
   });
   it("keeps time before logging began Unknown, not covered or silent", () => {
     const result = summarizeCoverage([period(45, 60)], at(45), at(0), at(60));
@@ -37,7 +37,7 @@ describe("summarizeCoverage", () => {
     expect(coveredPercent(nothing)).toBeNull();
   });
   it("never rounds up to 100% when there was a silence", () => {
-    expect(coveredPercent(summarizeCoverage([period(0, 5000), period(5002, 10080)], at(-600), at(0), at(10080)))).toBe(99);
+    expect(coveredPercent(summarizeCoverage([period(0, 5000), period(5003, 10080)], at(-600), at(0), at(10080)))).toBe(99);
   });
 });
 

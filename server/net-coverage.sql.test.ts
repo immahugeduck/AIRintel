@@ -31,13 +31,13 @@ beforeEach(async () => { await pg.exec("truncate airintel_private.net_coverage")
 afterAll(async () => { await pg.close(); });
 
 describe("writeCoverage", () => {
-  it("extends one row while checks keep coming, up to 90 seconds apart", async () => {
-    for (const second of [0, 32, 64, 154]) await writeCoverage(db, [circle(alice)], at(second));
-    expect(await rows()).toEqual([{ user_id: alice, seconds: 154, sweeps: 4 }]);
+  it("extends one row while checks keep coming, up to 2 minutes apart", async () => {
+    for (const second of [0, 32, 64, 184]) await writeCoverage(db, [circle(alice)], at(second));
+    expect(await rows()).toEqual([{ user_id: alice, seconds: 184, sweeps: 4 }]);
   });
   it("starts a new row after a longer break", async () => {
     await writeCoverage(db, [circle(alice)], at(0));
-    await writeCoverage(db, [circle(alice)], at(91));
+    await writeCoverage(db, [circle(alice)], at(121));
     expect(await rows()).toEqual([{ user_id: alice, seconds: 0, sweeps: 1 }, { user_id: alice, seconds: 0, sweeps: 1 }]);
   });
   it("starts a new row when the circle moves or changes size, and does not revive the old one", async () => {

@@ -5,8 +5,12 @@ import { z } from "zod";
  * Time before the first logged check is Unknown, never "covered" or "not covered".
  */
 
-/** Checks no further apart than this are one unbroken stretch (sweeps run about every 32 s and can take 40 s). */
-export const COVERAGE_MAX_STEP_SECONDS = 90;
+/**
+ * Checks no further apart than this are one unbroken stretch. Two triggers can run the sweep: a loop every ~32 s and a
+ * once-a-minute one that is skipped when an area was checked in the last 30 s. When the loop stops, the next check can
+ * land about 97 s later, so 90 s would report silences that never happened. A fast jet needs about 2 minutes to cross.
+ */
+export const COVERAGE_MAX_STEP_SECONDS = 120;
 export const COVERAGE_MAX_HOURS = 168;
 /** A silence longer than this earns a warning next to the netted list. */
 export const COVERAGE_NOTICE_MINUTES = 10;
