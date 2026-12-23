@@ -29,7 +29,7 @@ export { CHARTER_OPERATORS, KNOWN_AIRPORTS, KNOWN_AIRSTRIPS, KNOWN_HELIPORTS, SC
  *   identity gaps. Aircraft with too few recorded positions get "insufficient" (not enough data) instead of a guess,
  *   and can never reach "priority" on identity facts alone.
  */
-export const PATTERN_ALGORITHM_VERSION = "pattern-flags-v7";
+export const PATTERN_ALGORITHM_VERSION = "pattern-flags-v8";
 
 export type PatternPosition = {
   observedAt: string;
@@ -180,6 +180,11 @@ export const PATTERN_THRESHOLDS = {
   /** Weight of each near-field dip (max `nearFieldDipMax`): ambiguous, so counted but lightly. */
   nearFieldDipWeight: 0.5,
   nearFieldDipMax: 1.5,
+  /**
+   * v8: routine explanations (label, airport area, cruise, climb/descent, control circles) together lower the score by
+   * at most this much. One good explanation is enough; stacking several must not cancel behavior on other visits.
+   */
+  maxRoutineDiscount: 4,
   priorityScore: 7,
   reviewScore: 4,
 } as const;
@@ -321,10 +326,15 @@ export function timeCorrelatedPlaces(sightings: readonly PatternSighting[], time
 
 type RoutineMatch = { code: string; label: string; evidence: PatternReason["evidence"] };
 
-export function routineExplanation(input: { callsign: string | null; registration: string | null; registryRegistration?: string | null | undefined; registrantName?: string | null | undefined }): RoutineMatch | null {
+export function routineExplanation(input: { callsign: string | null; registration: string | null; registryRegistration?: string | null | undefined; registrantName?: string | null | undefined; registrantKind?: string | null | undefined }): RoutineMatch | null {
   const callsign = input.callsign?.trim().toUpperCase() ?? "";
   const registrations = [input.registration, input.registryRegistration].flatMap((r) => (r?.trim() ? [r.trim().toUpperCase()] : []));
   const owner = input.registrantName?.trim().toUpperCase() ?? "";
+  // v8: an N-number pattern (e.g. N###TW) is only a guess, used when the FAA registry tells us nothing about the owner.
+  // Most N-numbers with a fleet's suffix belong to someone else (airlines, leasing companies, private owners), so a
+  // known owner that is not the fleet, or a redacted individual owner, rules the pattern out.
+  const kind = input.registrantKind?.trim().toLowerCase() ?? "";
+  const ownerKnown = owner.length > 0 || (kind.length > 0 && kind !== "unknown");
   const match = OPERATOR_CALLSIGN.exec(callsign);
   const designator = match?.[1] ?? null;
   // Known operator designators outrank registration-pattern coincidences.
@@ -334,7 +344,7 @@ export function routineExplanation(input: { callsign: string | null; registratio
   }
   for (const fleet of TRAINING_FLEETS) {
     const byCallsign = fleet.callsignDesignator !== undefined && designator === fleet.callsignDesignator;
-    const byRegistration = fleet.registration !== undefined && registrations.some((r) => fleet.registration!.test(r));
+    const byRegistration = fleet.registration !== undefined && !ownerKnown && registrations.some((r) => fleet.registration!.test(r));
     const byOwner = fleet.owner !== undefined && owner.length > 0 && fleet.owner.test(owner);
     if (byCallsign || byRegistration || byOwner) {
       return { code: "training_fleet", label: fleet.label, evidence: byOwner ? "Observed" : "Supported inference" };
@@ -544,11 +554,15 @@ export function assessPattern(input: PatternInput): PatternAssessment {
   const mostlyAirport = positioned.length > 0 && airportVisits.length * 2 >= positioned.length;
 
   // Pass 1: context (labels and profiles).
-  const label: RoutineMatch | null = routineExplanation({ callsign: input.callsign, registration: input.registration, registryRegistration: input.registryRegistration, registrantName: identity.registrantName });
+  const label: RoutineMatch | null = routineExplanation({ callsign: input.callsign, registration: input.registration, registryRegistration: input.registryRegistration, registrantName: identity.registrantName, registrantKind: identity.registrantKind });
   const scheduled = label?.code === "scheduled_operator";
   const training = label?.code === "training_fleet";
   const charter = label?.code === "charter_operator";
-  if (label) reasons.push({ ...label, label: scheduled ? label.label : `${label.label} (context: lowers the score, does not excuse unexplained behavior)`, weight: scheduled ? -4 : -3 });
+  const labelReason: PatternReason | null = label ? { ...label, label: scheduled ? label.label : `${label.label} (context: lowers the score, does not excuse unexplained behavior)`, weight: scheduled ? -4 : -3 } : null;
+  if (labelReason) reasons.push(labelReason);
+  // v8: behavior whose weight a training/charter label already lowered. The label's own discount then shrinks, so the
+  // same label is not counted twice (once on the maneuvers it explains and again as a flat −3).
+  let labelDiscounted = false;
   if (airportVisits.length > 0) {
     const ids = [...new Set(airportVisits.map((e) => e.airport as string))].join(", ");
     reasons.push({
@@ -574,10 +588,11 @@ export function assessPattern(input: PatternInput): PatternAssessment {
     const estimated = circlingVisits.every((e) => e.geometry.method === "confined");
     reasons.push({
       code: "circling",
-      label: `Circled away from any known airport on ${plural(circlingVisits.length, "visit")} (${estimated ? "about " : "up to "}${Math.round(maxTurn).toLocaleString("en-US")}° of turn${estimated ? ", estimated from distance flown in a small area" : ""})${training ? "; turns around a point are a normal training maneuver" : ""}`,
+      label: `Circled away from any known airport on ${plural(circlingVisits.length, "visit")} (${estimated ? "about " : "up to "}${Math.round(maxTurn).toLocaleString("en-US")}° of turn${estimated ? ", estimated from distance flown in a small area" : ""})${training ? "; turns around a point are a normal training maneuver" : scheduled ? "; airliners also hold or get vectored by air traffic control" : ""}`,
       evidence: "Calculated",
       weight: training ? 1 : 3,
     });
+    if (training) labelDiscounted = true;
     centeredCount = circlingVisits.filter((e) => e.visit.center && distanceNm(e.visit.center.latitude, e.visit.center.longitude, e.geometry.centroid!.latitude, e.geometry.centroid!.longitude) <= T.orbitCenterNm).length;
     if (centeredCount > 0) reasons.push({ code: "centered_orbit", label: `Orbit centered within ${T.orbitCenterNm} NM of your watch center, away from any airport, on ${plural(centeredCount, "visit")}`, evidence: "Calculated", weight: centeredCount >= 2 ? 3 : 2 });
   }
@@ -585,11 +600,14 @@ export function assessPattern(input: PatternInput): PatternAssessment {
   if (longVisits.length > 0) {
     const longest = Math.round(Math.max(...longVisits.map(visitMinutes)));
     reasons.push({ code: "loiter", label: `Stayed inside the radius ${T.loiterMinutes}+ min away from any airport on ${plural(longVisits.length, "visit")} (longest ${longest} min)`, evidence: "Calculated", weight: training ? 1 : longVisits.length >= 3 ? 3 : 2 });
+    if (training) labelDiscounted = true;
   }
   const awayPositions = away.flatMap((e) => e.visit.positions);
   const awayAltitudeFt = median(awayPositions.flatMap((p) => (p.altitudeFt === null ? [] : [p.altitudeFt])));
   const awaySpeedKt = median(awayPositions.flatMap((p) => (p.groundSpeedKt === null ? [] : [p.groundSpeedKt])));
-  if (awayPositions.length >= T.minPositions && awayAltitudeFt !== null && awaySpeedKt !== null && awayAltitudeFt <= T.lowAltitudeFt && awaySpeedKt <= T.slowGroundSpeedKt) {
+  const lowSlow = awayPositions.length >= T.minPositions && awayAltitudeFt !== null && awaySpeedKt !== null && awayAltitudeFt <= T.lowAltitudeFt && awaySpeedKt <= T.slowGroundSpeedKt;
+  if (lowSlow && awayAltitudeFt !== null && awaySpeedKt !== null) {
+    if (training) labelDiscounted = true;
     reasons.push({ code: "low_slow", label: `Low and slow away from airports (median ${Math.round(awayAltitudeFt).toLocaleString("en-US")} ft, ${Math.round(awaySpeedKt)} kt)${training ? "; normal for a trainer" : ""}`, evidence: "Calculated", weight: training ? 0 : 1 });
   }
 
@@ -631,6 +649,7 @@ export function assessPattern(input: PatternInput): PatternAssessment {
   }
   if (input.visitCount >= T.recurrenceVisits && days >= T.recurrenceDays) {
     const recurrenceWeight = scheduled || mostlyAirport ? 0 : training || charter ? 1 : 2;
+    if ((training || charter) && !mostlyAirport) labelDiscounted = true;
     reasons.push({ code: "recurrence", label: `${input.visitCount} entries, on ${days}+ local days${mostlyAirport ? " (mostly airport traffic)" : ""}`, evidence: "Observed", weight: recurrenceWeight });
   }
   // v5: consecutive days with the radius on your phone.
@@ -639,12 +658,14 @@ export function assessPattern(input: PatternInput): PatternAssessment {
   const streak = longestDayStreak(phone.list.map((s) => localDay(s.enteredAt, timeZone)));
   const damped = training || charter || mostlyAirport;
   if (streak >= T.streakDays && !scheduled) {
+    if (training || charter) labelDiscounted = true;
     reasons.push({ code: "consecutive_days", label: `Seen ${streak} days in a row ${where}${damped ? " (expected for local/airport traffic)" : ""}`, evidence: "Observed", weight: damped ? 1 : streak >= T.streakStrongDays ? 3 : 2 });
   }
 
   // v5: separate passes hours apart on the same day.
   const repeats = sameDayRepeatDays(phone.list.map((s) => s.enteredAt), timeZone);
   if (repeats.days > 0 && !scheduled) {
+    if (training || charter) labelDiscounted = true;
     reasons.push({
       code: "same_day_repeat",
       label: `Came back ${T.repeatGapHours}+ h after its previous pass on ${plural(repeats.days, "day")} (up to ${repeats.maxEntriesInDay} spaced passes in one day) ${where}`,
@@ -696,6 +717,7 @@ export function assessPattern(input: PatternInput): PatternAssessment {
       evidence: "Calculated",
       weight: training ? Math.max(1, weight - 1) : weight,
     });
+    if (training && weight > 1) labelDiscounted = true;
   } else if (dipAssessable > 0 && dipped.length === 0) {
     // Each metric is reported only for the passes where it was actually checked.
     const altChecked = dips.filter((d) => d.altitudeChecked).length;
@@ -730,15 +752,36 @@ export function assessPattern(input: PatternInput): PatternAssessment {
   if (centeredCount >= (training ? 2 : 1)) unexplained.push("orbited your watch center away from any airport");
   if (controlAbsent) unexplained.push("never seen at your control circles");
   if (bothDips.length >= 2) unexplained.push("dropped altitude and speed within 2 mi of you on several visits");
-  if ((charter || (mostlyAirport && !training)) && circlingVisits.length > 0) unexplained.push("circled away from any airport");
+  if ((charter || scheduled || (mostlyAirport && !training)) && circlingVisits.length > 0) unexplained.push("circled away from any airport");
+  // v8: a scheduled or cargo flight number explains passing through, not lingering or flying low and slow near you.
+  if (scheduled && longVisits.length > 0) unexplained.push(`stayed inside the radius ${T.loiterMinutes}+ min away from any airport`);
+  if (scheduled && lowSlow) unexplained.push("flew low and slow away from airports");
+  if (scheduled && anyDips.length > 0 && bothDips.length < 2) unexplained.push("dropped altitude or speed within 2 mi of you");
+  const scheduledBehavior = scheduled && unexplained.length > 0;
   const context = label?.label ?? (mostlyAirport ? reasons.find((r) => r.code === "airport_area")!.label : null);
-  const fit: PatternAssessment["fit"] = context === null || scheduled ? null : unexplained.length > 0 ? "not_explained" : "consistent";
+  const fit: PatternAssessment["fit"] = context === null || (scheduled && !scheduledBehavior) ? null : unexplained.length > 0 ? "not_explained" : "consistent";
   if (fit === "not_explained") reasons.push({ code: "context_mismatch", label: `Context does not explain: ${unexplained.join("; ")}`, evidence: "Calculated", weight: 0 });
 
+  // v8: no double discount for a label that already lowered the behaviors it explains.
+  if (labelReason && labelDiscounted && (training || charter)) {
+    labelReason.weight = -1;
+    labelReason.label = `${label!.label} (context: −1 here, because the behavior it explains was already scored lower)`;
+  }
+  // v8: cap the total of routine explanations.
+  const routineTotal = reasons.reduce((sum, reason) => sum + Math.min(0, reason.weight), 0);
+  if (routineTotal < -T.maxRoutineDiscount) {
+    reasons.push({
+      code: "routine_cap",
+      label: `Routine explanations add up to ${routineTotal}; capped at −${T.maxRoutineDiscount} so they cannot cancel behavior seen on other visits`,
+      evidence: "Calculated",
+      weight: -T.maxRoutineDiscount - routineTotal,
+    });
+  }
+
   let score = reasons.reduce((sum, reason) => sum + reason.weight, 0);
-  const behaviorEvidence = reasons.some((r) => r.weight > 0 && r.code !== "identity_gap");
+  const behaviorEvidence = reasons.some((r) => r.weight > 0 && r.code !== "identity_gap" && r.code !== "routine_cap");
   let tier: PatternTier;
-  if (scheduled && !followed) {
+  if (scheduled && !followed && !scheduledBehavior) {
     tier = "routine";
     score = Math.min(score, 0);
   } else if (score >= T.priorityScore) tier = coverage === "sparse" && !followed ? "review" : "priority";
