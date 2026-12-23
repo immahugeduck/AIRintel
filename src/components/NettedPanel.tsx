@@ -4,8 +4,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ProfileNotFoundError, fetchAircraftProfile } from "../api/profile";
 import type { NetStatus } from "../domain/net";
 import { registryAvailabilityNotice } from "../domain/profile";
-import { downloadText, nettedEntriesToCsv, nettedFilename, nettedToCsv, nettedToJson } from "../lib/netted-export";
-import type { NettedAircraft, NettedVisit } from "../domain/netted";
+import type { LogTotals, NettedAircraft, NettedSort, NettedVisit } from "../domain/netted";
 import { PATTERN_TIER_LABEL, type PatternAssessment } from "../domain/patterns";
 import { formatAltitudeFt, formatLastSeen, formatSpeedMph } from "../domain/units";
 import { compassPoint } from "../domain/geometry";
@@ -14,10 +13,11 @@ import { COMPARE_MIN_ENTRIES, passFlags, straightPassMinutes, timeInside, typica
 import { AccessDeniedError, AuthenticationRequiredError, ProviderNotConfiguredError } from "../providers/contracts";
 import { formatRadius } from "./AircraftList";
 import { NetStatusLine } from "./NetControl";
+import { NettedExport, type LoadFullLog } from "./NettedExport";
 
 export type NettedState =
   | { kind: "loading" }
-  | { kind: "ready"; aircraft: NettedAircraft[]; hours: number; truncated: boolean; source: "recorded"; net?: NetStatus | null | undefined; /** Counts are lifetime totals from the account's saved encounter log. */ lifetime?: boolean | undefined; /** Whether pattern flags are complete. */ patternStatus?: { state: "ok" | "partial" | "failed"; detail: string | null } | null | undefined }
+  | { kind: "ready"; aircraft: NettedAircraft[]; hours: number; truncated: boolean; source: "recorded"; net?: NetStatus | null | undefined; /** Counts are lifetime totals from the account's saved encounter log. */ lifetime?: boolean | undefined; /** Size of the whole saved log, of which `aircraft` may be a part. */ totals?: LogTotals | null | undefined; /** Whether pattern flags are complete. */ patternStatus?: { state: "ok" | "partial" | "failed"; detail: string | null } | null | undefined }
   | { kind: "session"; aircraft: NettedAircraft[]; reason: "signed-out" | "no-access" | "unconfigured" | "error"; message?: string };
 
 type Props = {
@@ -40,12 +40,18 @@ type Props = {
   onOpenNetSettings?: () => void;
   /** Said when the always-on net had a long silence, so an empty stretch is not read as an empty sky. */
   coverageNote?: string | null;
+  /** Order of the list, when the owner of the data ranks the whole log for it. Without it the loaded list is sorted here. */
+  sort?: NettedSort;
+  onSort?: (sort: NettedSort) => void;
+  /** Whether the current order covers the whole log, is still loading, or fell back to the newest aircraft only. */
+  ranking?: "whole" | "loading" | "failed";
+  /** Loads the whole saved log for export. */
+  loadFullLog?: LoadFullLog;
 };
 
 const VISIBLE_VISITS = 5;
 
 type PatternFilter = "all" | "flagged" | "hide-routine";
-type NettedSort = "recent" | "encounters" | "closest";
 const isFlagged = (item: NettedAircraft) => item.pattern?.tier === "priority" || item.pattern?.tier === "review";
 
 /** Review-priority badge. Wording describes recorded behavior only; it never asserts intent or surveillance. */
@@ -252,10 +258,12 @@ const reasonCopy: Record<Extract<NettedState, { kind: "session" }>["reason"], st
 };
 
 /** Aircraft netted inside the watch radius with a visit counter and a short sourced description. */
-export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar, coverageNote = null }: Props) {
+export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onReplay, onSignIn, timeZone, profileLookup = true, variant = "tab", newSince = null, onOpenNetSettings, renderAircraftStar, renderEncounterStar, coverageNote = null, sort: givenSort, onSort, ranking = "whole", loadFullLog }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [filter, setFilter] = useState<PatternFilter>("all");
-  const [sort, setSort] = useState<NettedSort>("recent");
+  const [ownSort, setOwnSort] = useState<NettedSort>("recent");
+  const sort = givenSort ?? ownSort;
+  const setSort = onSort ?? setOwnSort;
   const allAircraft = state.kind === "loading" ? [] : state.aircraft;
   const hasPatterns = allAircraft.some((item) => item.pattern);
   const flaggedCount = allAircraft.filter(isFlagged).length;
@@ -267,7 +275,6 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
     if (sort === "closest") return (a.closestApproachMi - b.closestApproachMi) || recentFirst(a, b);
     return recentFirst(a, b) || (b.visitCount - a.visitCount);
   });
-  const totalVisits = aircraft.reduce((sum, item) => sum + item.visitCount, 0);
   const habitsByAircraft = useMemo(() => habitsForAll(allAircraft, radiusMi, timeZone), [allAircraft, radiusMi, timeZone]);
   const lanes = useMemo(() => commonLanes(habitsByAircraft), [habitsByAircraft]);
   const laneAircraft = useMemo(() => new Map(lanes.map((lane) => [lane.key, lane.aircraft])), [lanes]);
@@ -275,20 +282,22 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
 
   const net = state.kind === "ready" ? state.net ?? null : null;
   const lifetime = state.kind === "ready" && state.lifetime === true;
+  // Unfiltered, the header and exports describe the whole saved log even when only part of it is listed.
+  const wholeLog = lifetime && filter === "all";
+  const totals = wholeLog && state.kind === "ready" && state.totals ? state.totals : { aircraft: aircraft.length, entries: aircraft.reduce((sum, item) => sum + item.visitCount, 0) };
+  const listed = state.kind === "ready" && state.totals ? `${allAircraft.length.toLocaleString("en-US")} of your ${state.totals.aircraft.toLocaleString("en-US")} aircraft` : `${allAircraft.length} aircraft`;
   const drawer = variant === "drawer";
   return (
     <section className={`panel netted${drawer ? " netted-drawer-panel" : ""}`} aria-labelledby={`netted-heading${drawer ? "-drawer" : ""}`}>
       <header className="panel-header">
         <div>
           <p className="eyebrow">Entered my {formatRadius(radiusMi)} radius{state.kind === "ready" ? (state.lifetime ? " · all time, saved to your account" : ` · last ${state.hours >= 48 ? `${Math.round(state.hours / 24)} days` : `${state.hours} h`}`) : state.kind === "session" ? " · this visit" : ""}</p>
-          <h2 id={`netted-heading${drawer ? "-drawer" : ""}`}>Netted aircraft <span className="count-badge" aria-label={`${aircraft.length} aircraft`}>{aircraft.length}</span></h2>
+          <h2 id={`netted-heading${drawer ? "-drawer" : ""}`}>Netted aircraft <span className="count-badge" aria-label={`${totals.aircraft} aircraft`}>{totals.aircraft.toLocaleString("en-US")}</span></h2>
         </div>
         {aircraft.length > 0 && (
           <div className="netted-export">
-            <span className="hint">{totalVisits} {totalVisits === 1 ? "entry" : "entries"}</span>
-            <button type="button" className="button button-ghost" aria-label="Export netted list as CSV" onClick={() => downloadText(nettedFilename("csv"), nettedToCsv(aircraft), "text/csv;charset=utf-8")}>CSV</button>
-            <button type="button" className="button button-ghost" aria-label="Export every entry with closest-point details as CSV" onClick={() => downloadText(nettedFilename("csv", new Date(), "entries"), nettedEntriesToCsv(aircraft, radiusMi), "text/csv;charset=utf-8")}>Entries CSV</button>
-            <button type="button" className="button button-ghost" aria-label="Export netted list as JSON" onClick={() => downloadText(nettedFilename("json"), nettedToJson(aircraft, { radiusMi, scope: lifetime ? "all-time log" : state.kind === "ready" ? `last ${state.hours} h` : "this visit" }), "application/json")}>JSON</button>
+            <span className="hint">{totals.entries.toLocaleString("en-US")} {totals.entries === 1 ? "entry" : "entries"}</span>
+            <NettedExport aircraft={aircraft} radiusMi={radiusMi} scope={lifetime ? "all-time log" : state.kind === "ready" ? `last ${state.hours} h` : "this visit"} loadFull={wholeLog ? loadFullLog : undefined} />
           </div>
         )}
       </header>
@@ -309,7 +318,7 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
           {state.reason === "signed-out" && onSignIn && <button type="button" className="button button-primary" onClick={onSignIn}>Sign in</button>}
         </div>
       )}
-      {state.kind === "ready" && state.truncated && <p className="notice notice-warn">{lifetime ? "Showing your 500 most recently encountered aircraft." : "Only part of the recorded window could be scanned. Counts may be low; try a shorter period."}</p>}
+      {state.kind === "ready" && state.truncated && <p className="notice notice-warn">{lifetime ? `Listing ${listed}: the ${sort === "recent" || ranking !== "whole" ? "most recently seen" : sort === "encounters" ? "most often seen" : "closest"}.${loadFullLog ? " Exports include every aircraft unless you filter the list." : ""}` : "Only part of the recorded window could be scanned. Counts may be low; try a shorter period."}</p>}
 
       {state.kind === "ready" && state.patternStatus && state.patternStatus.state !== "ok" && (
         <p className={`notice ${state.patternStatus.state === "failed" ? "notice-error" : "notice-warn"}`} role="status">{state.patternStatus.detail ?? (state.patternStatus.state === "failed" ? "Pattern flags could not be scored right now." : "Pattern flags are incomplete.")}</p>
@@ -323,6 +332,9 @@ export function NettedPanel({ state, radiusMi, selectedIcao24, onSelect, onRepla
           ))}
         </div>
       )}
+
+      {ranking === "loading" && <p className="hint" role="status">Ranking your whole log…</p>}
+      {ranking === "failed" && <p className="notice notice-warn" role="alert">Your whole log could not be ranked right now. This order covers only the most recently seen aircraft.</p>}
 
       {hasPatterns && (
         <div className="pattern-filter" role="group" aria-label="Filter by review priority">

@@ -2,10 +2,14 @@ import { replayWindowSchema, type ReplayWindow } from "../domain/replay";
 import { aircraftSearchResponseSchema, nearbyAircraftResponseSchema, routeSummaryResponseSchema, trackResponseSchema, trackInsightsResponseSchema, type NearbyAircraftQuery, type RouteSummaryQuery, type TrackInsightsQuery } from "../domain/aircraft";
 import { historyApiEndpoint, resolveApiUrl } from "../lib/api-url";
 import { getAccessToken, getAuthClient } from "../lib/auth";
-import { nettedQuerySchema, nettedResponseSchema } from "../domain/netted";
+import { logExportPageSchema, nettedQuerySchema, nettedResponseSchema, type LogTotals, type NettedAircraft, type NettedSort } from "../domain/netted";
 import { AccessDeniedError, AuthenticationRequiredError, ProviderNotConfiguredError } from "../providers/contracts";
 
 const endpoint = () => historyApiEndpoint();
+
+class HistoryGatewayError extends Error {
+  constructor(readonly status: number, readonly retryAfterSeconds: number | null) { super(`History gateway returned ${status}`); }
+}
 
 async function getJson(url: URL, signal?: AbortSignal) {
   if (!getAuthClient()) throw new ProviderNotConfiguredError();
@@ -17,7 +21,7 @@ async function getJson(url: URL, signal?: AbortSignal) {
     if (response.status === 401) throw new AuthenticationRequiredError();
     if (response.status === 403 && body?.error === "history_access_denied") throw new AccessDeniedError("history");
     if (response.status === 503 && body?.error === "database_not_configured") throw new ProviderNotConfiguredError();
-    throw new Error(`History gateway returned ${response.status}`);
+    throw new HistoryGatewayError(response.status, Number(response.headers.get("Retry-After")) || null);
   }
   return response.json() as Promise<unknown>;
 }
@@ -88,8 +92,8 @@ export async function fetchNearbyAircraft(query: NearbyAircraftQuery, signal?: A
 }
 
 /** Aircraft netted inside the watch radius with their visit counters (server-computed from recorded observations). */
-export async function fetchNettedAircraft(query: { latitude: number; longitude: number; radiusMi: number; hours?: number; scope?: "window" | "log" }, signal?: AbortSignal) {
-  const safe = nettedQuerySchema.parse({ lat: query.latitude, lon: query.longitude, radiusMi: query.radiusMi, hours: query.hours, scope: query.scope });
+export async function fetchNettedAircraft(query: { latitude: number; longitude: number; radiusMi: number; hours?: number; scope?: "window" | "log"; sort?: NettedSort }, signal?: AbortSignal) {
+  const safe = nettedQuerySchema.parse({ lat: query.latitude, lon: query.longitude, radiusMi: query.radiusMi, hours: query.hours, scope: query.scope, sort: query.sort });
   const url = resolveApiUrl(endpoint());
   url.searchParams.set("action", "netted");
   url.searchParams.set("lat", String(safe.lat));
@@ -97,5 +101,38 @@ export async function fetchNettedAircraft(query: { latitude: number; longitude: 
   url.searchParams.set("radiusMi", String(safe.radiusMi));
   url.searchParams.set("hours", String(safe.hours));
   if (safe.scope !== "window") url.searchParams.set("scope", safe.scope);
+  if (safe.sort !== "recent") url.searchParams.set("sort", safe.sort);
   return nettedResponseSchema.parse(await getJson(url, signal));
+}
+
+/**
+ * The account's whole saved log with every entry, for export. Fails rather than returning part of it: a file that
+ * silently lacks aircraft reads as a complete record.
+ */
+export async function fetchFullLog(onProgress?: (loadedEntries: number, totals: LogTotals) => void, signal?: AbortSignal): Promise<NettedAircraft[]> {
+  const aircraft: NettedAircraft[] = [];
+  let expected: LogTotals | null = null;
+  let entries = 0;
+  let retries = 0;
+  for (let after: string | null = ""; after !== null;) {
+    const url = resolveApiUrl(endpoint());
+    url.searchParams.set("action", "log-export");
+    if (after) url.searchParams.set("after", after);
+    let page;
+    try {
+      page = logExportPageSchema.parse(await getJson(url, signal));
+    } catch (error) {
+      if (!(error instanceof HistoryGatewayError) || error.status !== 429 || retries >= 3) throw error;
+      retries += 1;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(60, error.retryAfterSeconds ?? 20) * 1_000));
+      continue;
+    }
+    expected ??= page.totals;
+    aircraft.push(...page.aircraft);
+    entries += page.aircraft.reduce((sum, item) => sum + item.visits.length, 0);
+    onProgress?.(entries, expected);
+    after = page.nextAfter;
+  }
+  if (expected && (aircraft.length < expected.aircraft || entries < expected.entries)) throw new Error("The export came back incomplete, so no file was saved.");
+  return aircraft;
 }

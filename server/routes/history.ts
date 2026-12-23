@@ -7,7 +7,7 @@ import { z } from "zod";
 import { distanceNm } from "../../src/domain/geometry.js";
 import { MAX_CONTROL_AREAS, controlAreaInputSchema, watchAreaInputSchema } from "../../src/domain/net.js";
 import { ControlTooCloseError, deleteControlArea, listControlAreas, upsertControlArea } from "../control-areas.js";
-import { MAX_VISITS_PER_AIRCRAFT, NETTED_ALGORITHM_VERSION, closestPointFrom, countRadiusVisits, nettedQuerySchema, toNettedDto, type ClosestPoint, type NettedAircraft, type VisitObservation } from "../../src/domain/netted.js";
+import { MAX_VISITS_PER_AIRCRAFT, NETTED_ALGORITHM_VERSION, closestPointFrom, countRadiusVisits, logExportQuerySchema, nettedQuerySchema, toNettedDto, type ClosestPoint, type LogTotals, type NettedAircraft, type NettedSort, type VisitObservation } from "../../src/domain/netted.js";
 import { VISIT_GAP_MINUTES, milesToMeters, milesToNm, nmToMiles } from "../../src/domain/units.js";
 import { iso, type Queryable } from "../db.js";
 import type { AppVariables } from "../http.js";
@@ -48,6 +48,22 @@ const CLOSEST_COLUMNS = `, closest_at, closest_latitude, closest_longitude, clos
 const TIMING_COLUMNS = `, closest_center_latitude, closest_center_longitude, last_outside_before_entry_at, first_outside_after_exit_at`;
 const ALTITUDE_SOURCES = new Set(["geometric", "barometric", "provider"]);
 
+type TallyRow = {
+  icao24: string; encounter_count: number; first_encountered_at: Date; last_seen_in_radius_at: Date; closest_approach_nm: number;
+  last_callsign: string | null; last_registration: string | null; total_aircraft?: number; total_entries?: number;
+};
+const TALLY_COLUMNS = "icao24, encounter_count, first_encountered_at, last_seen_in_radius_at, closest_approach_nm, last_callsign, last_registration";
+const OWN_TALLIES = "user_id = $1::uuid and encounter_count > 0 and first_encountered_at is not null and last_seen_in_radius_at is not null";
+/** The whole log is ranked in the database: ranking only the newest rows would hide the most frequent visitors. */
+const TALLY_ORDER: Record<NettedSort, string> = {
+  recent: "last_seen_in_radius_at desc, icao24",
+  encounters: "encounter_count desc, last_seen_in_radius_at desc, icao24",
+  closest: "closest_approach_nm asc, last_seen_in_radius_at desc, icao24",
+};
+const totalsFrom = (row: TallyRow | undefined): LogTotals | null => (row && typeof row.total_aircraft === "number" && typeof row.total_entries === "number" ? { aircraft: row.total_aircraft, entries: row.total_entries } : null);
+/** One export page stays well under the platform's 4.5 MB response limit: whole aircraft until either bound is reached. */
+export const EXPORT_PAGE = { aircraft: 1_000, entries: 3_000 };
+
 /** Encounter row -> closest-point DTO; null when the snapshot is unknown (purged positions, pre-0008 database). */
 function closestFromRow(row: LogEncounterRow): ClosestPoint | null {
   if (!row.closest_at || row.closest_latitude == null || row.closest_longitude == null) return null;
@@ -78,6 +94,7 @@ export function historyRoutes(db: Queryable) {
       if (action === "nearby") return await nearby(c.req.query("lat"), c.req.query("lon"), c.req.query("radiusNm"), clampHours(c.req.query("hours"), 72));
       if (action === "track") return await track(c.req.query("icao24"), clampHours(c.req.query("hours"), 24));
       if (action === "netted") return await netted();
+      if (action === "log-export") return await exportLog();
       if (action === "watch-area") return await getWatchArea();
       if (action === "control-areas") return c.json(await listControlAreas(db, c.get("user").id));
       if (action === "coverage") return await coverage(c.req.query("hours"));
@@ -243,11 +260,11 @@ export function historyRoutes(db: Queryable) {
      * when the recorder captured them; otherwise the reception-gap rule separates visits.
      */
     async function netted() {
-      const parsed = nettedQuerySchema.safeParse({ lat: c.req.query("lat"), lon: c.req.query("lon"), radiusMi: c.req.query("radiusMi") || undefined, hours: c.req.query("hours") || undefined, scope: c.req.query("scope") || undefined });
+      const parsed = nettedQuerySchema.safeParse({ lat: c.req.query("lat"), lon: c.req.query("lon"), radiusMi: c.req.query("radiusMi") || undefined, hours: c.req.query("hours") || undefined, scope: c.req.query("scope") || undefined, sort: c.req.query("sort") || undefined });
       if (!parsed.success || !c.req.query("lat")?.trim() || !c.req.query("lon")?.trim()) return c.json({ error: "invalid_netted_query" }, 400);
-      const { lat, lon, radiusMi, hours, scope } = parsed.data;
+      const { lat, lon, radiusMi, hours, scope, sort } = parsed.data;
       if (scope === "log") {
-        const saved = await savedLog(lat, lon, radiusMi, hours);
+        const saved = await savedLog(lat, lon, radiusMi, hours, sort);
         if (saved) return saved;
       }
       const radiusNm = milesToNm(radiusMi);
@@ -343,15 +360,15 @@ export function historyRoutes(db: Queryable) {
      * keyed by the verified JWT subject only. Returns null (caller falls back to the window view) when the log is
      * empty or not migrated yet.
      */
-    /** Newest MAX_VISITS_PER_AIRCRAFT encounters per aircraft, with the closest-point snapshot when migration 0008 is applied. */
-    async function loadLogEncounters(userId: string, icaos: string[]): Promise<LogEncounterRow[]> {
+    /** Newest `limit` encounters per aircraft, with the closest-point snapshot when migration 0008 is applied. */
+    async function loadLogEncounters(userId: string, icaos: string[], limit: number): Promise<LogEncounterRow[]> {
       const run = (extra: string) => db.query<LogEncounterRow>(
         `select id, icao24, entered_at, last_seen_in_radius_at, closest_approach_nm, observation_count, center_latitude, center_longitude, radius_nm${extra}
            from (select e.*, row_number() over (partition by e.icao24 order by e.entered_at desc) as rn
                    from airintel_private.encounters e where e.user_id = $1::uuid and e.icao24 = any($2::text[])) ranked
           where rn <= $3
           order by icao24, entered_at desc`,
-        [userId, icaos, MAX_VISITS_PER_AIRCRAFT],
+        [userId, icaos, limit],
       );
       // Newest schema first; each missing migration (0009, then 0008) drops its columns instead of failing the log.
       for (const extra of [CLOSEST_COLUMNS + TIMING_COLUMNS, CLOSEST_COLUMNS, ""]) {
@@ -364,38 +381,29 @@ export function historyRoutes(db: Queryable) {
       return [];
     }
 
-    async function savedLog(lat: number, lon: number, radiusMi: number, hours: number) {
-      const userId = c.get("user").id;
-      const limit = 500;
-      let tallies: { icao24: string; encounter_count: number; first_encountered_at: Date; last_seen_in_radius_at: Date; closest_approach_nm: number; last_callsign: string | null; last_registration: string | null }[];
-      try {
-        ({ rows: tallies } = await db.query(
-          `select icao24, encounter_count, first_encountered_at, last_seen_in_radius_at, closest_approach_nm, last_callsign, last_registration
-             from airintel_private.user_aircraft_tallies
-            where user_id = $1::uuid and encounter_count > 0 and first_encountered_at is not null and last_seen_in_radius_at is not null
-            order by last_seen_in_radius_at desc
-            limit ${limit + 1}`,
-          [userId],
-        ));
-      } catch (error) {
-        if (error && typeof error === "object" && (error as { code?: unknown }).code === "42P01") return null;
-        throw error;
-      }
-      if (tallies.length === 0) return null;
-      const truncated = tallies.length > limit;
-      const kept = tallies.slice(0, limit);
-      const icaos = kept.map((row) => row.icao24);
-      const [encounters, types] = await Promise.all([
-        loadLogEncounters(userId, icaos),
+    /** Tally rows -> log DTOs with their newest `limit` encounters, type designators and registry identities. */
+    async function logAircraft(userId: string, tallies: readonly TallyRow[], limit: number): Promise<{ aircraft: NettedAircraft[]; registry: Awaited<ReturnType<typeof lookupRegistryIdentities>> }> {
+      const icaos = tallies.map((row) => row.icao24);
+      const [encounters, types, registry] = await Promise.all([
+        loadLogEncounters(userId, icaos, limit),
+        // Provider-reported type designator from each aircraft's latest retained raw observation; Unknown when absent.
         db.query<{ icao24: string; type_code: string | null }>(
-          `select distinct on (a.icao24) a.icao24, nullif(trim(r.payload->>'t'), '') as type_code
+          `select a.icao24, latest.type_code
              from public.aircraft a
-             join public.aircraft_positions p on p.aircraft_id = a.id
-             join airintel_private.raw_observations r on r.position_id = p.id
-            where a.icao24 = any($1::text[]) and p.observed_at >= now() - interval '30 days' and r.payload ? 't'
-            order by a.icao24, p.observed_at desc`,
+             cross join lateral (
+               select nullif(trim(r.payload->>'t'), '') as type_code
+                 from public.aircraft_positions p
+                 join airintel_private.raw_observations r on r.position_id = p.id
+                where p.aircraft_id = a.id and r.payload ? 't'
+                order by p.observed_at desc limit 1
+             ) latest
+            where a.icao24 = any($1::text[])`,
           [icaos],
-        ).catch(() => ({ rows: [] as { icao24: string; type_code: string | null }[] })),
+        ).catch((error: unknown) => {
+          log("warn", "log_type_codes_failed", errorFields(error));
+          return { rows: [] as { icao24: string; type_code: string | null }[] };
+        }),
+        lookupRegistryIdentities(db, icaos),
       ]);
       const visits = new Map<string, NettedAircraft["visits"]>();
       for (const row of encounters) {
@@ -404,8 +412,7 @@ export function historyRoutes(db: Queryable) {
         visits.set(row.icao24, list);
       }
       const typeCodes = new Map(types.rows.flatMap((row) => (row.type_code ? [[row.icao24, row.type_code] as const] : [])));
-      const registry = await lookupRegistryIdentities(db, kept.map((row) => row.icao24));
-      const aircraft: NettedAircraft[] = kept.map((row) => ({
+      const aircraft: NettedAircraft[] = tallies.map((row) => ({
         icao24: row.icao24,
         callsign: row.last_callsign,
         registration: row.last_registration,
@@ -418,6 +425,52 @@ export function historyRoutes(db: Queryable) {
         closestApproachMi: nmToMiles(row.closest_approach_nm),
         visits: visits.get(row.icao24) ?? [],
       }));
+      return { aircraft, registry };
+    }
+
+    /** One page of the caller's whole log, every entry included. Ordered by ICAO24 so entries logged meanwhile never shift a page. */
+    async function exportLog() {
+      const parsed = logExportQuerySchema.safeParse({ after: c.req.query("after") || undefined });
+      if (!parsed.success) return c.json({ error: "invalid_export_query" }, 400);
+      const userId = c.get("user").id;
+      const { rows } = await db.query<TallyRow>(
+        `with own as (select ${TALLY_COLUMNS} from airintel_private.user_aircraft_tallies where ${OWN_TALLIES})
+         select own.*, (select count(*)::int from own) as total_aircraft, (select sum(encounter_count)::int from own) as total_entries
+           from own where icao24 > $2 order by icao24 limit ${EXPORT_PAGE.aircraft + 1}`,
+        [userId, parsed.data.after ?? ""],
+      );
+      const page: TallyRow[] = [];
+      let entries = 0;
+      for (const row of rows.slice(0, EXPORT_PAGE.aircraft)) {
+        if (page.length > 0 && entries + row.encounter_count > EXPORT_PAGE.entries) break;
+        page.push(row);
+        entries += row.encounter_count;
+      }
+      const { aircraft } = page.length > 0 ? await logAircraft(userId, page, Number.MAX_SAFE_INTEGER) : { aircraft: [] };
+      return c.json({ aircraft, totals: totalsFrom(rows[0]) ?? { aircraft: 0, entries: 0 }, nextAfter: page.length < rows.length ? page.at(-1)!.icao24 : null }, 200, { "Cache-Control": "no-store" });
+    }
+
+    async function savedLog(lat: number, lon: number, radiusMi: number, hours: number, sort: NettedSort) {
+      const userId = c.get("user").id;
+      const limit = 500;
+      let tallies: TallyRow[];
+      try {
+        ({ rows: tallies } = await db.query<TallyRow>(
+          `select ${TALLY_COLUMNS}, (count(*) over ())::int as total_aircraft, (sum(encounter_count) over ())::int as total_entries
+             from airintel_private.user_aircraft_tallies
+            where ${OWN_TALLIES}
+            order by ${TALLY_ORDER[sort]}
+            limit ${limit + 1}`,
+          [userId],
+        ));
+      } catch (error) {
+        if (error && typeof error === "object" && (error as { code?: unknown }).code === "42P01") return null;
+        throw error;
+      }
+      if (tallies.length === 0) return null;
+      const truncated = tallies.length > limit;
+      const kept = tallies.slice(0, limit);
+      const { aircraft, registry } = await logAircraft(userId, kept, MAX_VISITS_PER_AIRCRAFT);
       const { assessments: patterns, status: patternStatus } = await assessLogPatterns(db, userId, aircraft, { registry });
       for (const item of aircraft) item.pattern = patterns.get(item.icao24) ?? null;
       const windowEnd = new Date();
@@ -430,6 +483,7 @@ export function historyRoutes(db: Queryable) {
         receivedAt: windowEnd.toISOString(),
         algorithmVersion: NETTED_ALGORITHM_VERSION,
         truncated,
+        totals: totalsFrom(tallies[0]),
         aircraft,
         net,
         source: "log",

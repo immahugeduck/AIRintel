@@ -170,7 +170,10 @@ export const nettedQuerySchema = z.object({
    * to "window" (visits recomputed from recorded positions in the last `hours`) while that log is empty or missing.
    */
   scope: z.enum(["window", "log"]).default("window"),
+  /** Log scope only: how the whole saved log is ranked before the newest / highest / closest part of it is returned. */
+  sort: z.enum(["recent", "encounters", "closest"]).default("recent"),
 });
+export type NettedSort = z.infer<typeof nettedQuerySchema>["sort"];
 export type NettedQuery = z.infer<typeof nettedQuerySchema>;
 
 const utc = z.iso.datetime({ offset: true });
@@ -224,6 +227,19 @@ export const nettedAircraftSchema = z.object({
 });
 export type NettedAircraft = z.infer<typeof nettedAircraftSchema>;
 
+/** Size of the caller's whole saved log, however much of it a response carries. */
+export const logTotalsSchema = z.object({ aircraft: z.number().int().nonnegative(), entries: z.number().int().nonnegative() });
+export type LogTotals = z.infer<typeof logTotalsSchema>;
+
+/** GET /history?action=log-export: the whole saved log, one page of aircraft at a time, each with every entry. */
+export const logExportQuerySchema = z.object({ after: z.string().regex(/^[0-9a-f]{6}$/).optional() });
+export const logExportPageSchema = z.object({
+  aircraft: z.array(nettedAircraftSchema),
+  totals: logTotalsSchema,
+  /** Pass back as `after` for the next page; null on the last one. */
+  nextAfter: z.string().regex(/^[0-9a-f]{6}$/).nullable(),
+});
+
 export const nettedResponseSchema = z.object({
   query: z.object({
     latitude: z.number().finite().min(-90).max(90),
@@ -239,6 +255,8 @@ export const nettedResponseSchema = z.object({
   algorithmVersion: z.string().min(1),
   truncated: z.boolean(),
   aircraft: z.array(nettedAircraftSchema),
+  /** Whole-log size (log scope). Older servers and the window scope omit it. */
+  totals: logTotalsSchema.nullish(),
   /** Freshness of the always-on net for the caller; absent from older servers. */
   net: netStatusSchema.nullish(),
   /** "log": lifetime counts from the saved per-account log; "window": recomputed for the time window. Older servers omit it. */

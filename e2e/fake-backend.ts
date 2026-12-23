@@ -5,7 +5,7 @@ import { aircraftResponseSchema, nearbyAircraftResponseSchema, routeSummaryRespo
 import { distanceNm } from "../src/domain/geometry";
 import { controlAreasResponseSchema, watchAreaResponseSchema } from "../src/domain/net";
 import { coverageResponseSchema, summarizeCoverage, type CoveragePeriod } from "../src/domain/net-coverage";
-import { nettedResponseSchema } from "../src/domain/netted";
+import { logExportPageSchema, nettedResponseSchema } from "../src/domain/netted";
 import { aircraftProfileSchema } from "../src/domain/profile";
 import { reviewPageSchema } from "../src/domain/review";
 import { milesToNm } from "../src/domain/units";
@@ -23,6 +23,7 @@ const AUTH_HOST = "auth.e2e-test.neon.tech";
 
 export type TestAircraft = { icao24: string; callsign: string; milesNorth: number; from?: { latitude: number; longitude: number } };
 export type TestVisit = { id: string; minutesAgo: number };
+export type TestLogEntry = TestAircraft & { visitCount: number; visits: TestVisit[] };
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const place = ({ milesNorth, from = DEFAULT_CENTER }: TestAircraft) => ({ latitude: from.latitude + milesToNm(milesNorth) / 60, longitude: from.longitude });
@@ -45,7 +46,10 @@ export class FakeBackend {
   sky: TestAircraft[] = [];
   /** Already recorded for the account, with how long ago. */
   recorded: (TestAircraft & { minutesAgo: number })[] = [];
-  netted: (TestAircraft & { visitCount: number; visits: TestVisit[] })[] = [];
+  /** The account's whole saved log, most recently seen first. */
+  netted: TestLogEntry[] = [];
+  /** Aircraft per answer, like the real API's 500. */
+  logLimit = 500;
   accountArea: { latitude: number; longitude: number; radiusMi: number } | null = null;
   listening: CoveragePeriod[] = [{ startedAt: minutesAgo(3_000), endedAt: minutesAgo(0) }];
   /** Circles the live feed was asked about, newest last. */
@@ -119,6 +123,13 @@ export class FakeBackend {
     });
   }
 
+  private logged(item: TestLogEntry, center: { latitude: number; longitude: number }) {
+    return {
+      icao24: item.icao24, callsign: item.callsign, registration: null, aircraftTypeCode: "TEST", visitCount: item.visitCount, firstSeenAt: minutesAgo(5_000), lastSeenAt: minutesAgo(1), closestApproachMi: item.milesNorth,
+      visits: item.visits.map((visit) => ({ id: visit.id, enteredAt: minutesAgo(visit.minutesAgo), lastSeenInRadiusAt: minutesAgo(visit.minutesAgo - 2), closestMi: item.milesNorth, observationCount: 4, centerLatitude: center.latitude, centerLongitude: center.longitude, radiusMi: 7 })),
+    };
+  }
+
   private history(route: Route, url: URL) {
     const method = route.request().method();
     if (!route.request().headers()["authorization"]?.startsWith("Bearer ")) return route.fulfill({ status: 401, json: { error: "unauthorized" } });
@@ -128,6 +139,7 @@ export class FakeBackend {
     const windowed = { windowStart: minutesAgo(1_440), windowEnd: now, receivedAt: now };
     const net = { state: "active" as const, lastSuccessAt: now, lastPolledAt: now, lastPollStatus: "ok", staleAfterMinutes: 15 };
     const icao24 = url.searchParams.get("icao24") ?? "";
+    const totals = { aircraft: this.netted.length, entries: this.netted.reduce((sum, item) => sum + item.visits.length, 0) };
     const aircraft = { id: AIRCRAFT_ID, icao24, registration: null, firstSeenAt: minutesAgo(5_000), lastSeenAt: now };
     if (method === "GET" && action === "nearby") {
       return this.send(route, nearbyAircraftResponseSchema, {
@@ -137,13 +149,15 @@ export class FakeBackend {
     }
     if (method === "GET" && action === "netted") {
       const center = { latitude: number("lat"), longitude: number("lon") };
+      const ranked = url.searchParams.get("sort") === "encounters" ? [...this.netted].sort((a, b) => b.visitCount - a.visitCount) : this.netted;
       return this.send(route, nettedResponseSchema, {
-        query: { ...center, radiusMi: number("radiusMi"), radiusNm: milesToNm(number("radiusMi")), hours: number("hours"), visitGapMinutes: 10 }, ...windowed, algorithmVersion: "netted-visits-v1", truncated: false, net, source: "log",
-        aircraft: this.netted.map((item) => ({
-          icao24: item.icao24, callsign: item.callsign, registration: null, aircraftTypeCode: "TEST", visitCount: item.visitCount, firstSeenAt: minutesAgo(5_000), lastSeenAt: minutesAgo(1), closestApproachMi: item.milesNorth,
-          visits: item.visits.map((visit) => ({ id: visit.id, enteredAt: minutesAgo(visit.minutesAgo), lastSeenInRadiusAt: minutesAgo(visit.minutesAgo - 2), closestMi: item.milesNorth, observationCount: 4, centerLatitude: center.latitude, centerLongitude: center.longitude, radiusMi: 7 })),
-        })),
+        query: { ...center, radiusMi: number("radiusMi"), radiusNm: milesToNm(number("radiusMi")), hours: number("hours"), visitGapMinutes: 10 }, ...windowed, algorithmVersion: "netted-visits-v1", truncated: ranked.length > this.logLimit, totals, net, source: "log",
+        aircraft: ranked.slice(0, this.logLimit).map((item) => this.logged(item, center)),
       });
+    }
+    if (method === "GET" && action === "log-export") {
+      const rest = [...this.netted].sort((a, b) => a.icao24.localeCompare(b.icao24)).filter((item) => item.icao24 > (url.searchParams.get("after") ?? ""));
+      return this.send(route, logExportPageSchema, { aircraft: rest.slice(0, 1).map((item) => this.logged(item, DEFAULT_CENTER)), totals, nextAfter: rest.length > 1 ? rest[0]!.icao24 : null });
     }
     if (action === "watch-area" && (method === "GET" || method === "PUT")) {
       if (method === "PUT") this.accountArea = route.request().postDataJSON() as FakeBackend["accountArea"];

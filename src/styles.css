@@ -669,6 +669,7 @@ input[type="range"] { width: 100%; min-height: var(--tap); accent-color: var(--a
 
 .netted-export { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.4rem; }
 .netted-export .button { min-height: 44px; padding-inline: 0.8rem; }
+.netted-export-status { flex-basis: 100%; text-align: right; }
 
 /* Pattern flags (pattern-flags-v1): review priority, never an intent claim. */
 .pattern-badge { justify-self: start; display: inline-block; margin-top: .2rem; padding: .08rem .5rem; border-radius: 999px; border: 1px solid transparent; font-family: var(--font-ui); font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }

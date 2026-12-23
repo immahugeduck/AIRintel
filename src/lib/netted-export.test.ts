@@ -6,6 +6,14 @@ describe("netted export", () => {
     const csv = nettedToCsv([a] as never);
     expect(csv.split("\r\n")[1]).toBe(`a1b2c3,"UAL1,2",'=N1,B738,2,2026-10-29T10:00:00.000Z,2026-10-29T12:00:00.000Z,1.23,2026-10-29T11:50:00.000Z,2026-10-29T12:00:00.000Z,1.50,4,,,,,,,,,,,`);
   });
+  it("keeps negative numbers as numbers and still guards formulas", async () => {
+    const { nettedEntriesToCsv, NETTED_ENTRY_CSV_COLUMNS } = await import("./netted-export");
+    const cell = (item: object, column: string) => nettedEntriesToCsv([item] as never).split("\r\n")[1]!.split(",")[NETTED_ENTRY_CSV_COLUMNS.indexOf(column as never)];
+    const west = { ...a, callsign: "-1+2", visits: [{ ...a.visits[0], centerLatitude: 39.6, centerLongitude: -86.75, radiusMi: 5.004 }] };
+    expect(cell(west, "center_lon")).toBe("-86.75");
+    expect(cell(west, "radius_mi")).toBe("5.0");
+    expect(cell(west, "callsign")).toBe("'-1+2");
+  });
   it("json has meta", () => {
     const j = JSON.parse(nettedToJson([a] as never, { radiusMi: 5, scope: "log", exportedAt: "x" }));
     expect(j.count).toBe(1); expect(j.aircraft[0].icao24).toBe("a1b2c3");

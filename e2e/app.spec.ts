@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test as base, type Page } from "@playwright/test";
 import { DEFAULT_CENTER, FakeBackend, type TestAircraft } from "./fake-backend";
 
@@ -137,6 +138,37 @@ test("signed in: a silence in recording is shown in More and warned about in Net
   await expect(page.getByText(/^1 gap\. Longest: 22 min/)).toBeVisible();
   await openTab(page, "Netted");
   await expect(page.getByText("was not listening for 22 min")).toBeVisible();
+});
+
+test("signed in: the most frequent visitor leads and is exported even when it was not seen lately", async ({ page, backend }) => {
+  const id = (n: number) => `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`;
+  backend.signedIn = true;
+  backend.logLimit = 2;
+  backend.netted = [
+    { ...NEAR, visitCount: 1, visits: [{ id: id(1), minutesAgo: 30 }] },
+    { ...OUTSIDE, visitCount: 1, visits: [{ id: id(5), minutesAgo: 60 }] },
+    { ...FAR, visitCount: 3, visits: [30_000, 31_000, 32_000].map((minutesAgo, n) => ({ id: id(n + 2), minutesAgo })) },
+  ];
+  await page.goto("/");
+  await openTab(page, "Netted");
+  const cards = page.locator(".netted-card");
+  await expect(page.getByText("Listing 2 of your 3 aircraft: the most recently seen.")).toBeVisible();
+  await expect(cards).toHaveCount(2);
+  await expect(cards.filter({ hasText: "TEST2" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Most encounters" }).click();
+  await expect(cards.first()).toContainText("TEST2");
+  await expect(cards.first()).toContainText("3×");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: /^Export every entry/ }).click();
+  const rows = (await readFile(await (await download).path(), "utf8")).trim().split("\r\n");
+  expect(rows).toHaveLength(1 + 5);
+  expect(rows.filter((row) => row.includes("TEST2"))).toHaveLength(3);
+  expect(rows[1]).toContain(",-86.1581,"); // a number, not text
+  await expect(page.getByText("Exported 3 aircraft and 5 entries.")).toBeVisible();
+  // An aircraft only the ranking brought in can still be replayed.
+  await cards.first().getByRole("button", { name: /^Entry log/ }).click();
+  await page.getByRole("button", { name: "Replay this encounter" }).first().click();
+  await expect(page.getByLabel("Recorded encounter")).toHaveValue(id(2));
 });
 
 test("every tab opens cleanly", async ({ page, backend }) => {

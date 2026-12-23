@@ -1,7 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CoverageNotMigratedError, fetchCoverage } from "./api/coverage";
-import { fetchNettedAircraft, fetchRecentTrack } from "./api/history";
+import { fetchFullLog, fetchRecentTrack } from "./api/history";
 import { AircraftList } from "./components/AircraftList";
 import { AccountSummary, AuthForm, AuthPanel } from "./components/AuthPanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -19,7 +19,7 @@ import { ReviewLater, ReviewStar, starIsBusy, useReviewChange, useReviewMarks } 
 import { reviewTargetKey, type ReviewTarget } from "./domain/review";
 import { SelectedDock } from "./components/SelectedDock";
 import type { MapPath } from "./components/LiveMap";
-import { NETTED_DEFAULT_HOURS, countRadiusVisits, toNettedDto } from "./domain/netted";
+import { countRadiusVisits, toNettedDto } from "./domain/netted";
 import { buildRadiusRows } from "./domain/radius-list";
 import { coverageNotice } from "./domain/net-coverage";
 import { VISIT_GAP_MINUTES, milesToNm } from "./domain/units";
@@ -27,6 +27,7 @@ import { useEncounterReplay, visitKey } from "./lib/use-encounter-replay";
 import { useFollowMe } from "./lib/use-follow-me";
 import { POLL_MS, useLiveAircraft } from "./lib/use-live-aircraft";
 import { useNet } from "./lib/use-net";
+import { useNettedLog } from "./lib/use-netted-log";
 import { useRoute } from "./lib/use-route";
 import { useSession } from "./lib/session";
 import type { View } from "./lib/view-route";
@@ -107,14 +108,8 @@ export default function App() {
 
   const live = useLiveAircraft(area, signedIn);
   const { feed: aircraft, nearby, feedLost, radiusRows, earlierRows, sessionObservations } = live;
-  const netted = useQuery({
-    queryKey: ["netted-aircraft", latitude, longitude, radiusMi],
-    queryFn: ({ signal }) => fetchNettedAircraft({ latitude, longitude, radiusMi, hours: NETTED_DEFAULT_HOURS, scope: "log" }, signal),
-    enabled: signedIn,
-    refetchInterval: POLL_MS * 3,
-    refetchIntervalInBackground: false,
-    retry: false,
-  });
+  const nettedLog = useNettedLog(area, signedIn);
+  const netted = nettedLog.recent;
   const coverage = useQuery({
     queryKey: ["net-coverage", reviewAccount],
     queryFn: ({ signal }) => fetchCoverage(24, signal),
@@ -132,10 +127,10 @@ export default function App() {
   const recordedAt = aircraft.data?.recording === "recorded" ? aircraft.dataUpdatedAt : 0;
   useEffect(() => { if (recordedAt && signedIn) void netted.refetch(); }, [recordedAt]);
 
-  const replay = useEncounterReplay(selectedIcao24, netted.data, reviewAccount, signedIn);
+  const replay = useEncounterReplay(selectedIcao24, nettedLog.known, reviewAccount, signedIn);
   const { track, visit: selectedVisit } = replay;
   const replayEncounter = (icao24: string, enteredAt: string, id?: string) => {
-    const visit = netted.data?.aircraft.find((item) => item.icao24 === icao24)?.visits.find((item) => id ? item.id === id : item.enteredAt === enteredAt);
+    const visit = nettedLog.known?.aircraft.find((item) => item.icao24 === icao24)?.visits.find((item) => id ? item.id === id : item.enteredAt === enteredAt);
     replay.choose(icao24, visit ? visitKey(visit) : enteredAt, visit ?? null);
     go("history", icao24);
   };
@@ -150,13 +145,19 @@ export default function App() {
     if (session.status === "unconfigured") return { kind: "session", reason: "unconfigured", aircraft: sessionList() };
     if (session.status === "checking") return { kind: "loading" };
     if (!signedIn) return { kind: "session", reason: "signed-out", aircraft: sessionList() };
-    if (netted.data) return { kind: "ready", source: "recorded", aircraft: netted.data.aircraft, hours: netted.data.query.hours, truncated: netted.data.truncated, net: netted.data.net ?? net.status, lifetime: netted.data.source === "log", patternStatus: netted.data.patternStatus ?? null };
+    if (netted.data) return { kind: "ready", source: "recorded", aircraft: netted.data.aircraft, hours: netted.data.query.hours, truncated: netted.data.truncated, net: netted.data.net ?? net.status, lifetime: netted.data.source === "log", totals: netted.data.totals, patternStatus: netted.data.patternStatus ?? null };
     if (netted.error instanceof AccessDeniedError) return { kind: "session", reason: "no-access", aircraft: sessionList() };
     if (netted.error instanceof AuthenticationRequiredError) return { kind: "session", reason: "signed-out", aircraft: sessionList() };
     if (netted.error instanceof ProviderNotConfiguredError) return { kind: "session", reason: "unconfigured", aircraft: sessionList() };
     if (netted.isError) return { kind: "session", reason: "error", aircraft: sessionList() };
     return { kind: "loading" };
   }, [session.status, signedIn, netted.data, netted.error, netted.isError, sessionObservations, latitude, longitude, radiusNm]);
+
+  // The list itself may be a ranking of the whole log; badges and counts keep reading the newest aircraft.
+  const { rankedLog } = nettedLog;
+  const listState: NettedState = nettedState.kind === "ready" && rankedLog ? { ...nettedState, aircraft: rankedLog.aircraft, truncated: rankedLog.truncated, totals: rankedLog.totals, patternStatus: rankedLog.patternStatus ?? null } : nettedState;
+  const logged = (icao24: string | null) => (nettedState.kind === "loading" ? undefined : (nettedState.kind === "ready" && nettedLog.known ? nettedLog.known : nettedState).aircraft.find((item) => item.icao24 === icao24));
+  const listProps = { state: listState, sort: nettedLog.sort, onSort: nettedLog.setSort, ranking: nettedLog.ranking, loadFullLog: fetchFullLog };
 
   // Badge: entries (visits) that began in the last 24 h.
   const entries24h = useMemo(() => {
@@ -169,7 +170,7 @@ export default function App() {
     ?? null;
   const selectedEarlier = selectedRow ? null : earlierRows.find((row) => row.icao24 === selectedIcao24) ?? null;
   const visitCounts = useMemo(() => (nettedState.kind === "ready" ? new Map(nettedState.aircraft.map((item) => [item.icao24, item.visitCount])) : null), [nettedState]);
-  const selectedNetted = nettedState.kind === "loading" ? null : nettedState.aircraft.find((item) => item.icao24 === selectedIcao24) ?? null;
+  const selectedNetted = logged(selectedIcao24) ?? null;
   const selectAircraft = (icao24: string) => { select(icao24); replay.choose(icao24); };
 
   // Hop between aircraft in the radius list (nearest first) and pin flight paths to compare them on the map.
@@ -194,8 +195,8 @@ export default function App() {
   });
   const labelFor = (icao24: string) => {
     const row = radiusRows.find((item) => item.icao24 === icao24) ?? earlierRows.find((item) => item.icao24 === icao24);
-    const logged = nettedState.kind === "loading" ? undefined : nettedState.aircraft.find((item) => item.icao24 === icao24);
-    return row?.callsign ?? logged?.callsign ?? row?.registration ?? logged?.registration ?? icao24.toUpperCase();
+    const entry = logged(icao24);
+    return row?.callsign ?? entry?.callsign ?? row?.registration ?? entry?.registration ?? icao24.toUpperCase();
   };
   const mapPaths: MapPath[] = [
     ...(selectedIcao24 ? [{ icao24: selectedIcao24, label: labelFor(selectedIcao24), color: SELECTED_PATH_COLOR, points: track.data?.points ?? [], pinned: pinnedPaths.includes(selectedIcao24) }] : []),
@@ -249,7 +250,7 @@ export default function App() {
           {view === "aircraft" && (
               <AircraftList renderStar={aircraftStar} rows={radiusRows} earlier={earlierRows} visits={visitCounts} selectedIcao24={selectedIcao24} onSelect={selectAircraft} radiusMi={radiusMi} placeLabel={area.source === "device" ? "my location" : area.source === "saved" ? "my saved location" : "the default area"} onSetLocation={area.source === "default" ? () => go("more") : undefined} updatedAt={aircraft.dataUpdatedAt || null} loading={aircraft.isPending} liveError={feedLost || !aircraft.data ? liveError : null} recordedNote={recordedNote} />
           )}
-          {view === "netted" && <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
+          {view === "netted" && <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} {...listProps} radiusMi={radiusMi} selectedIcao24={selectedIcao24} onSelect={selectAircraft} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpenNetSettings={() => go("more")} />}
           {view === "history" && <HistoryView icao24={selectedIcao24} signedIn={signedIn} replay={replay} search={search} onSearch={setSearch} onSelect={selectAircraft} />}
           {view === "review" && <ReviewLater key={reviewAccount ?? "signed-out"} account={reviewAccount} change={reviewChange} onSignIn={() => setAuthPrompt((value) => value + 1)} onOpen={(item) => {
             if (!item.icao24) return;
@@ -282,7 +283,7 @@ export default function App() {
 
       <NettedDrawer open={drawerOpen} onClose={closeDrawer} title="Netted log" subtitle={`Entries into your ${radiusMi} mi radius`}>
         {reviewNotice}
-        <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} variant="drawer" state={nettedState} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={selectAircraft} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={() => go("more")} />
+        <NettedPanel coverageNote={coverageNote} renderAircraftStar={aircraftStar} renderEncounterStar={encounterStar} onReplay={replayEncounter} variant="drawer" {...listProps} radiusMi={radiusMi} selectedIcao24={selectedIcao24} newSince={drawerSince} onSelect={selectAircraft} onSignIn={() => { closeDrawer(); setAuthPrompt((value) => value + 1); }} onOpenNetSettings={() => go("more")} />
       </NettedDrawer>
 
       {selectedIcao24 && view !== "history" && view !== "more" && view !== "review" && (
