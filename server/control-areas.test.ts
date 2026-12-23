@@ -60,6 +60,26 @@ describe("upsertControlArea", () => {
     await expect(upsertControlArea(db, "u1", { slot: 1, label: "", latitude: 41.02, longitude: -86, radiusMi: 7, enabled: true })).rejects.toBeInstanceOf(ControlTooCloseError);
     expect(queries.some((q) => /insert into/.test(q))).toBe(false);
   });
+
+  it("measures recent places at today's radius, not a larger one used there before", async () => {
+    // Watching 5 mi now; the same place was watched at 14 mi within the last 30 days.
+    const save = async (latitude: number, watched = true) => {
+      let saved = false;
+      const db: Queryable = {
+        query: async (text: string) => {
+          if (/from airintel_private\.net_watch_areas/.test(text)) return { rows: watched ? [{ latitude: 40, longitude: -86, radius_mi: 5 }] : [] } as never;
+          if (/from airintel_private\.encounters/.test(text)) return { rows: [{ latitude: 40, longitude: -86, radius_nm: 12.17 }] } as never;
+          saved = true;
+          return { rows: [{ id: "c1", moved: false }] } as never;
+        },
+      };
+      await upsertControlArea(db, "u1", { slot: 1, label: "", latitude, longitude: -86, radiusMi: 5, enabled: true });
+      return saved;
+    };
+    await expect(save(40.16)).resolves.toBe(true); // about 11 mi: clear of a 5 mi circle
+    await expect(save(40.14)).rejects.toMatchObject({ requiredMi: 10.5 }); // about 9.7 mi: the circles would overlap
+    await expect(save(40.16, false)).rejects.toBeInstanceOf(ControlTooCloseError); // no watch circle: fall back to what was used
+  });
 });
 
 describe("migration 0007 not applied", () => {

@@ -87,7 +87,8 @@ export function controlTooClose(control: Place, places: readonly Place[]): { dis
  * Saves the control circle in `input.slot`. Moving it or changing its radius clears its success marker and its old
  * sightings (they described a different place). Rejects a circle that is too close to, or overlaps, the user's saved
  * watch circle or any watch center they were netted at in the last CONTROL_PLACE_HISTORY_DAYS days (follow me moves
- * the watch center, so "where I go" is more than today's center). Only places used on 2+ local days count.
+ * the watch center, so "where I go" is more than today's center). Only places used on 2+ local days count,
+ * each measured at the current watch radius.
  */
 export async function upsertControlArea(db: Queryable, userId: string, input: z.output<typeof controlAreaInputSchema>): Promise<void> {
   const [{ rows: watch }, { rows: recent }] = await Promise.all([
@@ -107,7 +108,8 @@ export async function upsertControlArea(db: Queryable, userId: string, input: z.
   ]);
   const places: Place[] = [
     ...watch.map((row) => ({ latitude: row.latitude, longitude: row.longitude, radiusMi: row.radius_mi })),
-    ...recent.map((row) => ({ latitude: row.latitude, longitude: row.longitude, radiusMi: nmToMiles(row.radius_nm) })),
+    // Today's radius: a control only counts aircraft from now on, so a larger circle used there before cannot overlap it.
+    ...recent.map((row) => ({ latitude: row.latitude, longitude: row.longitude, radiusMi: watch[0]?.radius_mi ?? nmToMiles(row.radius_nm) })),
   ];
   const close = controlTooClose(input, places);
   if (close !== null) throw new ControlTooCloseError(close.distanceMi, close.requiredMi);

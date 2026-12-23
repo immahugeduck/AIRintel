@@ -34,7 +34,7 @@ export function ControlCircles({ signedIn, onSignIn }: Props) {
         <div><p className="eyebrow">Comparison</p><h2 id={`${ids}-heading`}>Control circles</h2></div>
       </header>
       <p className="muted">
-        Add up to {MAX_CONTROL_AREAS} fixed circles somewhere you do <strong>not</strong> go (at least {MIN_CONTROL_SEPARATION_MI} mi from your watch area). The net counts the aircraft there too, so you can tell ordinary local traffic from aircraft that keep showing up where you are.
+        Add up to {MAX_CONTROL_AREAS} fixed circles somewhere you do <strong>not</strong> go (far enough that it does not overlap your own circle, and at least {MIN_CONTROL_SEPARATION_MI} mi away). The net counts the aircraft there too, so you can tell ordinary local traffic from aircraft that keep showing up where you are.
       </p>
 
       {!signedIn && (
