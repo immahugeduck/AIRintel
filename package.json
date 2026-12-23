@@ -9,6 +9,7 @@
     "typecheck": "tsc -b --pretty false",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e": "playwright test",
     "faa:validate": "node scripts/faa-validate.mjs",
     "faa:import": "node scripts/faa-import.mjs",
     "api:dev": "tsx watch server/node.ts",
@@ -37,6 +38,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.15",
     "@neon/config": "^1.8.3",
+    "@playwright/test": "^1.66.1",
     "@types/leaflet": "^1.9.20",
     "@types/node": "^24.0.0",
     "@types/pg": "^8.23.1",

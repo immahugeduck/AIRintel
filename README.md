@@ -93,7 +93,10 @@ A dev-only layout harness (`npm run dev`, then open `/e2e/harness.html?view=airc
 npm run typecheck
 npm test
 npm run build
+npm run e2e
 ```
+
+`npm run e2e` drives the production build in a real browser at phone and desktop sizes, signed out and signed in (first time: `npx playwright install chromium`). `e2e/fake-backend.ts` answers every request with labelled test data that must satisfy the app's own schemas, so no aircraft provider, API or account is ever contacted. Every test also fails on a page error, a Content-Security-Policy block, an unexpected request or sideways scrolling. CI runs it on every push.
 
 `npm test` also runs `server/neon.integration.test.ts` when `TEST_DATABASE_URL` (a **throwaway** Neon branch) and `TEST_NEON_AUTH_BASE_URL` are set; it applies the migrations, signs real users up through Neon Auth and exercises every protected route. Without them those 6 tests are skipped.
 

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+e2e/.dist/
+e2e/.results/
 .env
 .env.local
 .env.*.local
