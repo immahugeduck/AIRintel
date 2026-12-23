@@ -1,4 +1,26 @@
-# Pattern flags (`pattern-flags-v6`)
+# Pattern flags (`pattern-flags-v8`)
+
+## v8 changes (2026-12-23): labels must not outweigh behavior
+
+Audit of the saved log (all accounts, FAA import of that date):
+
+- **Look-alike N-numbers.** The training-fleet registration patterns (`N###TW`, `N###VU`, `N###PU`) match 838 FAA
+  records, of which only 50 belong to the fleets. In the saved log, 60 of 109 aircraft-per-account rows that matched a
+  pattern belonged to someone else (Delta and American airliners, leasing companies, a pipeline-patrol operator, a
+  `UNITED STATES GOVERNMENT` registrant, redacted individual owners). They were getting the training discount (−3 and
+  lowered behavior weights). Now a registration pattern counts only when the FAA registry names no owner at all; a
+  known other owner or a redacted individual rules it out. Callsign designators and FAA owner names still match.
+- **Scheduled/cargo flight numbers no longer hide behavior.** A published flight number used to force "routine" no
+  matter what the aircraft did. It now forces routine only when nothing it explains was contradicted: circling,
+  15+ min inside the radius, low-and-slow flight or dips near you, all away from airports, set `fit: not_explained` and
+  the aircraft is scored like any other (with a note that airliners also hold or get vectored by ATC).
+- **Routine explanations are capped at −4 in total** (`maxRoutineDiscount`). Label, airport area, cruise, climb/descent
+  and control-circle explanations used to add up (a FedEx 767 descending into KIND scored −10), so aircraft-wide
+  profiles from some visits could cancel circling or loitering on another. A `routine_cap` reason shows the offset.
+- **No double discount for training and charter labels.** When the label already lowered the weight of what it
+  explains (turns around a point, loitering, recurrence, streaks), its own weight is −1 instead of −3. A trainer
+  practising near you now lands in "low" with `fit: consistent` instead of disappearing into "routine".
+
 
 ## v6 changes (2026-11-16)
 

@@ -113,11 +113,14 @@ describe("routine explanations (pass 1)", () => {
     expect(result.reasons.find((r) => r.code === "context_mismatch")?.label).toMatch(/orbited your watch center/);
   });
 
-  it("keeps a trainer doing turns around a point away from you routine (practice area, not centered on you)", () => {
+  it("keeps a trainer doing turns around a point away from you low, with its context consistent (practice area, not centered on you)", () => {
     const visits = [1, 2, 3].map((day) => spatialOrbit(day, 20, 60, 1, { offsetNm: 4 }));
     const result = assessPattern(base({ callsign: "LTA661", registration: "N661L", visitCount: 36, visits }));
     expect(result.fit).toBe("consistent");
-    expect(result.tier).toBe("routine");
+    // v8: the label lowers circling/loiter/recurrence already, so its own discount is −1, not −3: low, not hidden as routine.
+    expect(result.tier).toBe("low");
+    expect(result.score).toBeLessThan(4);
+    expect(result.reasons.find((r) => r.code === "training_fleet")?.weight).toBe(-1);
   });
 
   it("explains circling low over a known airport as airport-area traffic", () => {
@@ -515,5 +518,56 @@ describe("v6: heliports, verified airstrips, tighter low-and-slow", () => {
     expect(cruise.reasons.some((r) => r.code === "low_slow")).toBe(false);
     const loitering = assessPattern(base({ visits: [straightPass(1, 12, 60, { altitudeFt: 1_500, groundSpeedKt: 80 })] }));
     expect(loitering.reasons.some((r) => r.code === "low_slow")).toBe(true);
+  });
+});
+
+describe("v8: labels do not outweigh behavior", () => {
+  it("matches a fleet's N-number pattern only when the FAA registry names no other owner", () => {
+    expect(routineExplanation({ callsign: "N367TW", registration: "N367TW" })?.label).toMatch(/Tom Wood/);
+    expect(routineExplanation({ callsign: "N874TW", registration: "N874TW", registrantName: "UNITED STATES GOVERNMENT", registrantKind: "government" })).toBeNull();
+    expect(routineExplanation({ callsign: "N44TW", registration: "N44TW", registrantName: "ROTOR LEASING LLC", registrantKind: "business" })).toBeNull();
+    expect(routineExplanation({ callsign: "N67TW", registration: "N67TW", registrantKind: "individual" })).toBeNull();
+    expect(routineExplanation({ callsign: "N367TW", registration: "N367TW", registrantName: "TOM WOOD AVIATION INC", registrantKind: "business" })?.label).toMatch(/Tom Wood/);
+  });
+
+  it("scores a look-alike N-number on behavior, without a training discount", () => {
+    const visits = [1, 2, 3].map((day) => spatialOrbit(day, 20, 60, 1, { offsetNm: 4 }));
+    const identity = { registrantName: "UNITED STATES GOVERNMENT", registrantKind: "government" };
+    const result = assessPattern(base({ callsign: "N874TW", registration: "N874TW", visitCount: 6, visits, identity }));
+    expect(result.reasons.some((r) => r.code === "training_fleet")).toBe(false);
+    expect(result.reasons.find((r) => r.code === "circling")?.weight).toBe(3);
+  });
+
+  it("caps stacked routine explanations at -4 for a scheduled flight passing through", () => {
+    const visits = [1, 2].map((day) => straightPass(day, 6, 60, { altitudeFt: 12_000, groundSpeedKt: 300, verticalRateFpm: -1_500 }));
+    const result = assessPattern(base({ callsign: "FDX1407", registration: "N187FE", aircraftTypeCode: "B763", visitCount: 2, visits }));
+    expect(result.tier).toBe("routine");
+    expect(result.score).toBe(-4);
+    expect(result.reasons.find((r) => r.code === "routine_cap")?.label).toMatch(/capped at −4/);
+  });
+
+  it("does not let routine profiles from other visits cancel circling away from airports", () => {
+    const cruise = [1, 2, 3, 4].map((day) => straightPass(day, 6, 60, { altitudeFt: 15_000, groundSpeedKt: 300, verticalRateFpm: -1_500 }));
+    const orbit = spatialOrbit(5, 20, 60, 1, { offsetNm: 4 });
+    const result = assessPattern(base({ visitCount: 5, visits: [...cruise, orbit] }));
+    const negatives = result.reasons.reduce((sum, r) => sum + Math.min(0, r.weight), 0);
+    const cap = result.reasons.find((r) => r.code === "routine_cap")?.weight ?? 0;
+    expect(negatives + cap).toBeGreaterThanOrEqual(-4);
+    expect(result.reasons.find((r) => r.code === "circling")?.weight).toBe(3);
+  });
+
+  it("does not force a scheduled flight number to routine when it circled and loitered away from airports", () => {
+    const visits = [1, 2].map((day) => spatialOrbit(day, 25, 60, 2, { offsetNm: 4, altitudeFt: 6_000, speedKt: 160 }));
+    const result = assessPattern(base({ callsign: "FDX1407", registration: "N187FE", aircraftTypeCode: "B763", visitCount: 2, visits }));
+    expect(result.tier).not.toBe("routine");
+    expect(result.fit).toBe("not_explained");
+    expect(result.reasons.find((r) => r.code === "context_mismatch")?.label).toMatch(/circled away from any airport/);
+    expect(result.reasons.find((r) => r.code === "circling")?.label).toMatch(/air traffic control/);
+  });
+
+  it("keeps a scheduled flight number routine when it only passed through", () => {
+    const result = assessPattern(base({ callsign: "SWA461", registration: "N8701Q", aircraftTypeCode: "B38M", visitCount: 1, visits: [straightPass(1, 6, 60, { altitudeFt: 11_000, groundSpeedKt: 350 })] }));
+    expect(result.tier).toBe("routine");
+    expect(result.fit).toBeNull();
   });
 });
